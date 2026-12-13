@@ -18,11 +18,15 @@ from typing import NamedTuple
 import pymupdf
 
 # Which library reads the text side (words, rawdict, dict, font names): "mupdf", or "pdfium"
-# for the pypdfium2 text layer in _textlayer.py while the two are compared. The text trace and
-# everything else stay MuPDF's.
+# for the pypdfium2 text layer in _textlayer.py while the two are compared.
 TEXT_LIBRARY = "mupdf"
+# Which library reads what the page paints (drawings, the paint log, the text trace, image
+# boxes): "mupdf", or "pdfium" for _graphics.py (its text trace comes from the PDFium text layer,
+# whichever library reads the text).
+GRAPHICS_LIBRARY = "mupdf"
 _PDFIUM_ATTR = "_pdf_strikethrough_pdfium"     # the PDFium document kept on a MuPDF document
 _LAYER_ATTR = "_pdf_strikethrough_text"        # the text layer kept on a MuPDF page
+_GRAPHICS_ATTR = "_pdf_strikethrough_graphics"  # the PDFium graphics kept on a MuPDF page
 
 
 class Point(NamedTuple):
@@ -158,33 +162,47 @@ class Page:
         r.normalize()
         return Rect(r.x0, r.y0, r.x1, r.y1)
 
+    def _pdfium_page(self):
+        """This page in PDFium: the PDFium document is opened once per MuPDF document, from its
+        file, or from MuPDF's own copy of it (its bytes, or a PDF made from another format) when
+        it has no file, was changed in memory or was repaired on opening, so both read the same
+        pages."""
+        from . import _textlayer
+        lib = self._p.parent
+        held = getattr(lib, _PDFIUM_ATTR, None)
+        if held is None:
+            name = getattr(lib, "name", "") or ""
+            if not lib.is_pdf:
+                source = lib.convert_to_pdf()
+            elif name and os.path.isfile(name) and not (lib.is_dirty or lib.is_repaired):
+                source = name
+            else:
+                source = lib.tobytes()
+            held = (_textlayer.open_document(source), {})
+            setattr(lib, _PDFIUM_ATTR, held)
+        pdoc, pages = held
+        pno = self._p.number
+        if pno not in pages:
+            pages[pno] = pdoc[pno]
+        return pages[pno]
+
     def _layer(self):
-        """This page's PDFium text layer, read once per page object: the PDFium document is
-        opened once per MuPDF document, from its file, or from MuPDF's own copy of it (its bytes,
-        or a PDF made from another format) when it has no file, was changed in memory or was
-        repaired on opening, so both read the same pages."""
+        """This page's PDFium text layer, read once per page object."""
         layer = getattr(self._p, _LAYER_ATTR, None)
         if layer is None:
             from . import _textlayer
-            lib = self._p.parent
-            held = getattr(lib, _PDFIUM_ATTR, None)
-            if held is None:
-                name = getattr(lib, "name", "") or ""
-                if not lib.is_pdf:
-                    source = lib.convert_to_pdf()
-                elif name and os.path.isfile(name) and not (lib.is_dirty or lib.is_repaired):
-                    source = name
-                else:
-                    source = lib.tobytes()
-                held = (_textlayer.open_document(source), {})
-                setattr(lib, _PDFIUM_ATTR, held)
-            pdoc, pages = held
-            pno = self._p.number
-            if pno not in pages:
-                pages[pno] = pdoc[pno]
-            layer = _textlayer.TextLayer(pages[pno])
+            layer = _textlayer.TextLayer(self._pdfium_page())
             setattr(self._p, _LAYER_ATTR, layer)
         return layer
+
+    def _graphics(self):
+        """What this page paints, read with PDFium once per page object."""
+        graphics = getattr(self._p, _GRAPHICS_ATTR, None)
+        if graphics is None:
+            from . import _graphics
+            graphics = _graphics.PageGraphics(self._pdfium_page())
+            setattr(self._p, _GRAPHICS_ATTR, graphics)
+        return graphics
 
     def words(self):
         """``get_text("words")``: ``(x0, y0, x1, y1, text, block, line, word)`` per word."""
@@ -232,6 +250,8 @@ class Page:
     def drawings(self):
         """``get_drawings()``: one dict per path, its ``rect`` a Rect and its ``items`` tuples of
         Point, Rect and Quad."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            return list(self._graphics().drawings)
         out = []
         for d in self._p.get_drawings():
             d = dict(d)
@@ -244,10 +264,14 @@ class Page:
 
     def has_drawings(self):
         """Whether the page draws any path."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            return bool(self._graphics().drawings)
         return bool(self._p.get_drawings())
 
     def image_boxes(self):
         """The box of each image the page draws, in unrotated space."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            return list(self._graphics().images)
         return [info["bbox"] for info in self._p.get_image_info()]
 
     def pixmap_size(self, zoom):
@@ -264,11 +288,15 @@ class Page:
 
     def paint_log(self):
         """``get_bboxlog()``: ``(kind, (x0, y0, x1, y1))`` per paint operation, in order."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            return list(self._graphics().log)
         return self._p.get_bboxlog()
 
     def text_trace(self):
         """``get_texttrace()``: one dict per text span, numbered (``seqno``) as the paint log
         counts."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            return self._graphics().text_trace(self._layer())
         return self._p.get_texttrace()
 
     def annotations(self, kind):
