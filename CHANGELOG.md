@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format follows
   1.28.2, which is unaffected.
 - Internals: every PyMuPDF call now goes through one module, `_backend.py`, so the PDF library can
   be replaced in one place. Detection output, the public API and the errors raised are unchanged.
+- New required dependency: pypdfium2 5.15.2 or later, for a text reader that will replace
+  PyMuPDF's. pypdfium2 is licensed Apache 2.0 or BSD 3-Clause; the PDFium it bundles is BSD
+  3-Clause with Apache 2.0 parts, and the libraries built into PDFium carry their own licenses,
+  listed in pypdfium2's wheels. The new reader is not used by default yet, so detection output is
+  unchanged.
 
 ## [0.14.2] - 2026-11-07
 

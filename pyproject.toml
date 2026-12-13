@@ -45,6 +45,9 @@ dependencies = [
     # did not crash, so the quoted false-positive figures are reproduced on 1.28.2. Runtime guard
     # for environments that already resolved a bad version: native.FLAG_MIN_PYMUPDF.
     "pymupdf>=1.26.6",
+    # the text layer (_textlayer.py), to replace PyMuPDF's text side: 5.15.2 bundles the PDFium
+    # build (159.0.8149) its rules were measured on.
+    "pypdfium2>=5.15.2",
 ]
 
 [project.optional-dependencies]
