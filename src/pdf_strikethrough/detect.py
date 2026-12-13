@@ -21,15 +21,12 @@ import logging
 import numbers
 import operator
 import os
-import re
 import sys
 import time
 import traceback
 import warnings as _warnings
 
-import pymupdf
-
-from . import cnn, markdown as _md, native
+from . import _backend, cnn, markdown as _md, native
 from .lines import RENDER_DPI
 from .ocr import _RAPIDOCR_MAX_TALL, _check_tall, _is_shape_error, _TooTall, words_from_azure_di
 from .scanned import ScanConfig, _glyph_ink, _own_stroke, analyze_scanned_page
@@ -70,7 +67,7 @@ class EncryptedPdfError(ValueError):
     """The PDF is password-protected; decrypt or authenticate before processing."""
 
 
-class InvalidPdfError(ValueError, pymupdf.FileDataError):
+class InvalidPdfError(ValueError, _backend.FileDataError):
     """The source is not a PDF the package can read: MuPDF cannot open it, it opens as another
     format (an image, say), or its page tree cannot be walked (a cycle, a malformed node, a /Count
     above the file's object count). Raised before any page is detected, except when MuPDF repairs
@@ -128,7 +125,6 @@ def _raise_if_encrypted(doc):
             "(or save a decrypted copy) before processing")
 
 
-_PAGE_TREE_NOTE = "_pdf_strikethrough_page_tree_note"   # set on a document by its first walk
 _IMAGE_FORMATS = ("Image", "TIFF", "BMP", "PNM", "PAM", "PSD", "JBIG2")   # MuPDF's, for a raster
 
 
@@ -144,123 +140,21 @@ def _drop_frames(error, outer):
         error = error.__cause__ or error.__context__
 
 
-def _ref(text):
-    """The object number an indirect reference's text (``"12 0 R"``) names, or None."""
-    m = re.fullmatch(r"\s*(\d+)\s+\d+\s+R\s*", text)
-    return int(m.group(1)) if m else None
-
-
 def _claimed_pages(doc):
-    """The page count a PDF's page tree claims (the root /Count, read through a reference to an
-    object holding it), or None."""
-    if not doc.is_pdf:
-        return None
-    try:
-        kind, value = doc.xref_get_key(-1, "Root/Pages/Count")
-        if kind == "xref" and _ref(value) is not None:
-            value = doc.xref_object(_ref(value)).strip()
-            kind = "int" if re.fullmatch(r"-?\d+", value) else kind
-    except pymupdf.mupdf.FzErrorSystem:     # MuPDF ran out of memory: not the file's fault
-        raise
-    except _TREE_ERRORS:
-        return None
-    return int(value) if kind == "int" else None
-
-
-_WALK_PAST, _WALK_MOST = 1000, 10_000     # kids _tree_pages reads past MuPDF's count, and in all
+    """The page count a PDF's page tree claims (the root /Count), or None."""
+    return _backend.doc(doc).claimed_pages()
 
 
 def _page_map_loaded(doc):
-    """Whether MuPDF built its page map when it loaded the first page. It builds it by reading the
-    whole page tree, every node a /Pages and every page a /Page, and counts the pages it found, so
-    the tree then holds no page MuPDF does not read. Anything else (a node or page of another
-    /Type, a kid that names no object, more pages than the root's /Count) makes it look each page
-    up along the tree's /Count entries instead. Read from MuPDF's document struct: False when this
-    PyMuPDF does not show it."""
-    try:
-        return pymupdf._as_pdf_document(doc).m_internal.fwd_page_map is not None
-    except Exception:            # noqa: BLE001  a PyMuPDF without the field: walk
-        return False
+    """Whether MuPDF built its page map when it loaded the first page (see
+    :meth:`_backend.Doc.page_map_loaded`)."""
+    return _backend.doc(doc).page_map_loaded()
 
 
 def _tree_pages(doc, found):
-    """Walk a page tree MuPDF did not map (:func:`_page_map_loaded`), from the root /Pages along
-    each node's /Kids, for what MuPDF, reading `found` pages, misses. A kid whose /Type is /Pages,
-    or that has /Kids and is not a /Page, is a node; any other kid is a page, one that names no
-    object too (MuPDF reads it as a blank page). MuPDF reads a node of another /Type, or an
-    untyped one with a /MediaBox, as one blank page instead, so the walk counts its pages as a
-    lower bound.
-
-    Returns ``(lost, exact, blank, named)``: the pages the walk reaches at index `found` or past,
-    which MuPDF does not read, and whether that count is exact (not when the walk stopped early or
-    met such a node); the indices below `found` of kids that name no object, and whether MuPDF
-    reads the first ten of them at those indices. None for a tree MuPDF mapped, or one the walk
-    does not compare: an object reached twice (MuPDF reads a page listed twice twice), a /Kids
-    that is not a list of references, a root that is not a node, or an entry it cannot read.
-
-    It reads the kids one at a time through MuPDF's array calls and stops after _WALK_PAST kids
-    past `found`, or _WALK_MOST in all, so a long /Kids or a deep tree costs no more. MuPDF stops
-    reading a tree it cannot map at the first entry it cannot take, then reads only the path to
-    each page it looks up, so the walk reads objects MuPDF has not and can set off a repair:
-    :func:`_settle_page_count` checks the page count after it."""
-    if not doc.is_pdf or _page_map_loaded(doc):
-        return None
-    mu = pymupdf.mupdf
-    errors = (AttributeError, TypeError, *_TREE_ERRORS)     # also a PyMuPDF whose calls differ
-    try:
-        TYPE, KIDS, PAGE, PAGES, BOX = (mu.PdfObj(getattr(mu, f"PDF_ENUM_NAME_{n}"))
-                                        for n in ("Type", "Kids", "Page", "Pages", "MediaBox"))
-        pdf = pymupdf._as_pdf_document(doc)
-        root = mu.pdf_dict_getp(mu.pdf_trailer(pdf), "Root/Pages")
-        if not mu.pdf_is_indirect(root) or mu.pdf_name_eq(mu.pdf_dict_get(root, TYPE), PAGE):
-            return None
-        kids = mu.pdf_dict_get(root, KIDS)
-        if not mu.pdf_is_array(kids):
-            return None
-        size, seen = mu.pdf_xref_len(pdf), {mu.pdf_to_num(root)}
-        budget = min(found + _WALK_PAST, _WALK_MOST)
-        stack, pages, lost, exact, blank = [[kids, 0, mu.pdf_array_len(kids)]], 0, 0, True, []
-        while stack:
-            frame = stack[-1]
-            if frame[1] == frame[2]:
-                stack.pop()
-                continue
-            kid = mu.pdf_array_get(frame[0], frame[1])
-            frame[1] += 1
-            x = mu.pdf_to_num(kid)
-            if not mu.pdf_is_indirect(kid) or x in seen:
-                return None
-            if len(seen) > budget:
-                exact = False
-                break
-            seen.add(x)
-            typ = mu.pdf_dict_get(kid, TYPE) if 0 < x < size else None
-            if typ is None or (not mu.pdf_name_eq(typ, PAGE)
-                               and mu.pdf_is_null(mu.pdf_resolve_indirect(kid))):
-                if pages < found:               # no such object: read as a blank page
-                    blank.append((pages, x))
-                pages += 1
-                continue
-            node = not mu.pdf_name_eq(typ, PAGE)
-            sub = mu.pdf_dict_get(kid, KIDS) if node else None
-            if not node or (not mu.pdf_name_eq(typ, PAGES) and mu.pdf_is_null(sub)):
-                lost += pages >= found
-                pages += 1
-                continue
-            if not mu.pdf_is_array(sub):
-                return None
-            if not mu.pdf_name_eq(typ, PAGES) and not (mu.pdf_is_null(typ)
-                                                     and mu.pdf_is_null(mu.pdf_dict_get(kid, BOX))):
-                exact = False                   # MuPDF reads this node as one blank page
-            stack.append([sub, 0, mu.pdf_array_len(sub)])
-    except errors:
-        return None
-    try:
-        named = bool(blank) and all(mu.pdf_to_num(mu.pdf_lookup_page_obj(pdf, i)) == x
-                                    for i, x in blank[:10])
-    except errors:
-        named = False
-    return lost, exact, [i for i, _ in blank], named
+    """What MuPDF, reading `found` pages, misses of a page tree it did not map (see
+    :meth:`_backend.Doc.tree_pages`)."""
+    return _backend.doc(doc).tree_pages(found)
 
 
 def _check_page_count(doc, count, repaired=False):
@@ -272,23 +166,24 @@ def _check_page_count(doc, count, repaired=False):
     held `count` pages: it repairs a file once, so it is needed only where the caller can change
     the count."""
     outer = sys.exc_info()[1]
+    doc = _backend.doc(doc)
     try:
         now = doc.page_count
     except _TREE_ERRORS as e:
         _drop_frames(e, outer)
         raise InvalidPdfError(f"not a readable PDF: its page tree is broken ({e})") from e
-    if now != count and not repaired and getattr(doc, "is_repaired", False):
+    if now != count and not repaired and doc.is_repaired:
         raise InvalidPdfError(f"not a readable PDF: its page tree changed from {count} to {now} "
                               "pages when MuPDF repaired the damaged file while reading it")
 
 
 def _page(doc, pno, count, repaired=False):
-    """``doc[pno]``, after :func:`_check_page_count`."""
+    """``doc[pno]`` as a backend Page, after :func:`_check_page_count`."""
     _check_page_count(doc, count, repaired)
-    return doc[pno]
+    return _backend.doc(doc)[pno]
 
 
-_TREE_ERRORS = (RuntimeError, ValueError, IndexError, pymupdf.mupdf.FzErrorBase)
+_TREE_ERRORS = _backend.TREE_ERRORS
 
 
 def _settle_page_count(doc):
@@ -307,7 +202,8 @@ def _settle_page_count(doc):
     walks the repaired file again. A first page that does not load is left to _walk_page_tree, an
     error only where page 0 is processed, unless the failed load leaves MuPDF counting no page."""
     outer = sys.exc_info()[1]
-    first = not hasattr(doc, _PAGE_TREE_NOTE)
+    doc = _backend.doc(doc)
+    first = doc.note is None
     claimed = _claimed_pages(doc) if first else None
     try:
         if doc.page_count:
@@ -321,9 +217,9 @@ def _settle_page_count(doc):
         _drop_frames(e, outer)
         raise InvalidPdfError(f"not a readable PDF: its page tree is broken ({e})") from e
     if first:
-        repaired = getattr(doc, "is_repaired", False)
+        repaired = doc.is_repaired
         held = _tree_pages(doc, found)
-        if getattr(doc, "is_repaired", False) != repaired:     # the walk set off a repair:
+        if doc.is_repaired != repaired:     # the walk set off a repair:
             _check_page_count(doc, found)   # an error if the count changed, else walk the
             held = _tree_pages(doc, found)  # repaired file (MuPDF repairs a file once)
         lost, exact, blank, named = held or (0, True, [], False)
@@ -351,13 +247,14 @@ def _settle_page_count(doc):
                          "reads it as a blank page" if len(blank) == 1 else
                          f"{len(blank)} entries of the PDF's page tree name no object in the "
                          f"file; MuPDF reads each as a blank page")
-        setattr(doc, _PAGE_TREE_NOTE, (found, tuple(notes)))
+        doc.note = (found, tuple(notes))
 
 
 def _page_tree_notes(doc):
     """The warnings _settle_page_count kept on `doc` for its page tree, or () (also once the caller
     has added or deleted pages)."""
-    found, notes = getattr(doc, _PAGE_TREE_NOTE, (None, ()))
+    doc = _backend.doc(doc)
+    found, notes = doc.note or (None, ())
     return notes if doc.page_count == found else ()
 
 
@@ -367,6 +264,7 @@ def _walk_page_tree(doc, page_indices=None):
     or MuPDF error partway through, as it does when the page count changes as they load
     (:func:`_check_page_count`). Call _settle_page_count first."""
     outer = sys.exc_info()[1]
+    doc = _backend.doc(doc)
     count = doc.page_count
     try:
         for pno in range(count) if page_indices is None else page_indices:
@@ -380,8 +278,8 @@ def _walk_page_tree(doc, page_indices=None):
 
 def _open_doc(source, walk=True):
     """Open `source` (path, bytes, an open binary file, or an already-open fitz document) as a
-    fitz document, applying the encryption gate, settling the page count and, with `walk`, loading
-    every page (detect_pdf loads only the pages it will process). Returns ``(doc,
+    backend :class:`_backend.Doc`, applying the encryption gate, settling the page count and, with
+    `walk`, loading every page (detect_pdf loads only the pages it will process). Returns ``(doc,
     owned)``: `owned` is True when we opened it and the caller must close it. A source we open
     must be a PDF (InvalidPdfError otherwise); a document the caller opened is used as it is. On
     EncryptedPdfError or InvalidPdfError a doc WE opened is closed before raising, so no handle
@@ -390,22 +288,17 @@ def _open_doc(source, walk=True):
     if hasattr(type(source), "page_count"):    # the class: reading page_count itself can raise
         if getattr(source, "is_closed", False):
             raise ValueError("document closed")      # as PyMuPDF itself says
-        doc, owned = source, False
+        doc, owned = _backend.doc(source), False
     else:
         try:
-            if isinstance(source, (bytes, bytearray)):
-                doc = pymupdf.open(stream=bytes(source), filetype="pdf")
-            elif hasattr(source, "read"):                 # io.BytesIO, open(path, "rb")
-                doc = pymupdf.open(stream=source.read(), filetype="pdf")
-            else:
-                doc = pymupdf.open(source)
-        except pymupdf.FileDataError as e:                # EmptyFileError too
+            doc = _backend.open_source(source)
+        except _backend.FileDataError as e:               # EmptyFileError too
             _drop_frames(e, outer)
             raise InvalidPdfError(f"not a readable PDF: MuPDF cannot open it ({e})") from e
         owned = True
     try:
         if owned and not doc.is_pdf:       # MuPDF opens image bytes as an image, even as "pdf"
-            fmt = (doc.metadata or {}).get("format") or "another format"
+            fmt = doc.format or "another format"
             hint = "; for an image use detect_image_file" if fmt in _IMAGE_FORMATS else ""
             raise InvalidPdfError(f"not a PDF: MuPDF reads it as {fmt}{hint}")
         _raise_if_encrypted(doc)
@@ -425,15 +318,14 @@ def _image_coverage(page, grid=64):
     three times would read as 90% coverage and misroute a born-digital page to 'scanned'. Image
     boxes arrive in unrotated space and are turned into the page's rotated frame first."""
     import numpy as np
+    page = _backend.page(page)
     R = page.rect
     pw, ph = R.width or 1.0, R.height or 1.0
-    if R.get_area() <= 0:
+    if R.width * R.height <= 0:
         return 0.0
     cells = np.zeros((grid, grid), dtype=bool)
-    for info in page.get_image_info():
-        r = pymupdf.Rect(info["bbox"]) * page.rotation_matrix
-        r.normalize()
-        r &= R
+    for box in page.image_boxes():
+        r = page.to_page_frame(*box) & R
         if r.is_empty:
             continue
         cx0 = max(0, min(grid, int((r.x0 - R.x0) / pw * grid)))
@@ -449,7 +341,7 @@ def _text_visibility(page):
     get_texttrace(). Render mode 3 (and zero opacity) is invisible, the hallmark of a scanned
     page's OCR text overlay; modes 0/1/2/4/5/6 actually paint ink and mean born-digital text."""
     visible = invisible = False
-    for span in page.get_texttrace():
+    for span in _backend.page(page).text_trace():
         if not any(chr(c[0]).strip() for c in span.get("chars", ())):
             continue
         if span.get("type", 0) == 3 or span.get("opacity", 1.0) == 0:
@@ -474,16 +366,17 @@ def classify_page_source(page, words=None):
     ``words`` optionally supplies this page's ``get_text("words")`` output so a caller that also
     detects on the page extracts it once (default None = extract here, only on the light-image
     branch that needs it)."""
+    page = _backend.page(page)
     img_cov = _image_coverage(page)
     if img_cov >= IMG_COVER_SCANNED:
         visible, invisible = _text_visibility(page)
-        has_drawings = bool(page.get_drawings())
+        has_drawings = page.has_drawings()
         # born-digital = visible text painted over real vector content, with no invisible overlay
         if visible and has_drawings and not invisible:
             return "native"
         return "scanned"
     if words is None:
-        words = page.get_text("words")
+        words = page.words()
     if any(w[4].strip() for w in words):
         if img_cov >= 0.05 and _text_visibility(page) == (False, True):
             return "scanned"
@@ -515,10 +408,11 @@ def _working_dpi(width_in, height_in, requested_dpi):
 def _render_mpix(page, dpi):
     """Megapixels of the raster detect_pdf renders scanned `page` to when asked for `dpi`: at the
     resolution _working_dpi gives, rounded as the page loop rounds it, with MuPDF's pixel bounds."""
+    page = _backend.page(page)
     R = page.rect
     zoom = int(round(_working_dpi(R.width / 72.0, R.height / 72.0, dpi)[0])) / 72
-    box = (R * pymupdf.Matrix(zoom, zoom)).irect
-    return box.width * box.height / 1e6
+    w, h = page.pixmap_size(zoom)
+    return w * h / 1e6
 
 
 def _downsample_gray(gray, dpi):
@@ -539,15 +433,11 @@ def _downsample_gray(gray, dpi):
 
 
 def _render_gray(page, dpi=RENDER_DPI):
-    import numpy as np
-    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
-    return np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+    return _backend.page(page).render(dpi, gray=True)
 
 
 def _render_rgb(page, dpi=RENDER_DPI):
-    import numpy as np
-    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB)
-    return np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+    return _backend.page(page).render(dpi, gray=False)
 
 
 def apply_cnn_verdict(struck, gray, meta=None, config=None, crop_sink=None):
@@ -1257,7 +1147,7 @@ def _native_word_seq(page, words=None):
     ``words`` optionally supplies this page's ``get_text("words")`` output (default None =
     extract here)."""
     if words is None:
-        words = page.get_text("words")
+        words = _backend.page(page).words()
     seq = []
     for (x0, y0, x1, y1, txt, *_r) in words:
         if txt.strip():
@@ -1560,7 +1450,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
         for note in _page_tree_notes(doc):
             _warnings.warn(note, stacklevel=2)
             warns.append(note)
-        repaired = getattr(doc, "is_repaired", False)
+        repaired = doc.is_repaired
         if repaired:
             msg = ("the PDF is damaged and MuPDF repaired it to open it; text or drawings may be "
                    "missing, so a page with no strikes found is not proof that it has none")
@@ -1578,7 +1468,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
             pt = tel.page(pno, sources[pno]) if tel is not None else None
             if sources[pno] == "native":
                 with _clock(pt, "detect"):
-                    nat_words = page.get_text("words")   # once: detectors, garbled check, markdown
+                    nat_words = page.words()   # once: detectors, garbled check, markdown
                     chars = native._PageChars(page)
                     garb = native._garbled_words(page, nat_words, chars)
                     recs = native.page_strikes(page, pno, method, words=nat_words, _garbled=garb,
@@ -1652,7 +1542,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
                     warns.append(msg)
                     if pt is not None:
                         pt["skipped"] = True
-                elif (nat_words := page.get_text("words")) and any(
+                elif (nat_words := page.words()) and any(
                         w[4].strip() for w in nat_words):
                     # classified scanned but has extractable text (text-bearing scan / OCR-overlay
                     # / full-bleed born-digital): run the native detector instead of raising
@@ -1713,7 +1603,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
                 progress(done, total, pno)
 
         _check_page_count(doc, count, repaired)  # a repair as the last page was detected
-        if not repaired and getattr(doc, "is_repaired", False):
+        if not repaired and doc.is_repaired:
             msg = ("the PDF is damaged and MuPDF repaired it as it read the pages; text or "
                    "drawings may be missing, so a page with no strikes found is not proof that it "
                    "has none")

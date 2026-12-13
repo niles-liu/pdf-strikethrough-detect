@@ -38,16 +38,13 @@ non-Latin scripts whose strikes run along a different axis are otherwise out of 
 CJK is regression-tested; vertical writing modes remain on the roadmap.
 """
 import bisect
-import contextlib
 import functools
 import math
 import re
-import sys
-import threading
 import unicodedata
 from collections import namedtuple
 
-import pymupdf
+from . import _backend
 
 # grazing guards (see _struck_span): where a word's character boxes are estimated, or the stroke
 # enters it from outside, a struck run is kept only at these shares of the word (its `coverage`)
@@ -110,23 +107,17 @@ METHODS = ("vector", "flag", "annot", "both")    # the native detectors page_str
 FLAG_MIN_PYMUPDF = (1, 26, 6)
 
 
-def _pymupdf_version():
-    """(major, minor, patch) of the installed PyMuPDF binding, or None if it cannot be parsed. A
-    missing patch reads as 0 (PyMuPDF 2.0 reports "2.0"); anything after the third number is
-    ignored. Unparseable is treated as unguarded on purpose: a version string this does not
-    recognize must not disable a detector for someone whose build is otherwise fine."""
-    raw = getattr(pymupdf, "VersionBind", None) or getattr(pymupdf, "__version__", "")
-    m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", str(raw))
-    return tuple(int(g or 0) for g in m.groups()) if m else None
-
-
+# (major, minor, patch) of the installed PyMuPDF, or None when its version string cannot be parsed.
+# Unparseable is treated as unguarded on purpose: a version string this does not recognize must not
+# disable a detector for someone whose build is otherwise fine.
+_pymupdf_version = _backend.library_version
 _PYMUPDF_VERSION = _pymupdf_version()
 
 
 def _bbox_frac(page, x0, y0, x1, y1):
     """Unrotated-space rect -> (x0, y0, x1, y1) fractions of the rendered (rotated) page."""
-    r = pymupdf.Rect(x0, y0, x1, y1) * page.rotation_matrix
-    r.normalize()
+    page = _backend.page(page)
+    r = page.to_page_frame(x0, y0, x1, y1)
     pw = page.rect.width or 1.0
     ph = page.rect.height or 1.0
     return (r.x0 / pw, r.y0 / ph, r.x1 / pw, r.y1 / ph)
@@ -218,7 +209,7 @@ def _strokes(page, drawn=None):
     when one is given, as ``(seqno, type, rect, cover)``, ``cover`` true for a fill of one subpath
     (:func:`_one_subpath`) at least COVER_OPACITY opaque and taller than MAX_RECT_H."""
     out, level, steep = [], [], []
-    for d in page.get_drawings():
+    for d in _backend.page(page).drawings():
         seqno = d.get("seqno", 0)
         if drawn is not None:
             fill_op = d.get("fill_opacity")
@@ -245,8 +236,8 @@ def _strokes(page, drawn=None):
                 groups[-1].extend(pts)
                 last = pts[-1]
             for g in groups:
-                r = pymupdf.Rect(min(p.x for p in g), min(p.y for p in g),
-                                 max(p.x for p in g), max(p.y for p in g))
+                r = _backend.Rect(min(p.x for p in g), min(p.y for p in g),
+                                  max(p.x for p in g), max(p.y for p in g))
                 if (r.height <= MAX_RECT_H and r.width >= MIN_STROKE_LEN
                         and (r.width >= DASH_MAX_SEG or r.height <= MAX_STROKE_DY)):
                     out.append((r.x0, r.x1, (r.y0 + r.y1) / 2, _rgb(fill_col),
@@ -355,7 +346,7 @@ class _PageChars:
     band of height, so a lookup scans one line's copies of a word, not the page's."""
 
     def __init__(self, page):
-        self.page = page
+        self.page = _backend.page(page)
         self._by_text = None
         self._visible = None                   # (box, (char, metrics), line dir) per visible char
 
@@ -371,7 +362,7 @@ class _PageChars:
 
     def _build(self):
         self._by_text, self._visible = {}, []
-        for block in _rawdict_corrected(self.page).get("blocks", []):
+        for block in self.page.rawdict().get("blocks", []):
             for line in block.get("lines", []):
                 line_dir = line.get("dir", (1.0, 0.0))
                 cur = []
@@ -386,7 +377,7 @@ class _PageChars:
                         else:
                             cur.append((ch, *metrics, hidden, font))
                             if not hidden:
-                                self._visible.append((pymupdf.Rect(ch["bbox"]), (ch, *metrics),
+                                self._visible.append((_backend.Rect(ch["bbox"]), (ch, *metrics),
                                                       line_dir))
                 self._add(cur, line_dir)
 
@@ -431,7 +422,7 @@ class _PageChars:
         do not count), each with its own band (:func:`_char_band`)."""
         if self._by_text is None:
             self._build()
-        r = pymupdf.Rect(word[:4])
+        r = _backend.Rect(word[:4])
         return [(v, _char_band(ch, *line_dir)) for v, ch, line_dir in self._visible
                 if r.intersects(v)]
 
@@ -447,15 +438,15 @@ class _PaintOrder:
     order unknown."""
 
     def __init__(self, page, drawn):
-        self.page, self.drawn, self._read = page, drawn, None
+        self.page, self.drawn, self._read = _backend.page(page), drawn, None
 
     def _load(self):
         if self._read is None:
             self._read = False
             try:
-                ops = self.page.get_bboxlog()
+                ops = self.page.paint_log()
                 chars = [((c[3][0] + c[3][2]) / 2, (c[3][1] + c[3][3]) / 2, span["seqno"])
-                         for span in self.page.get_texttrace() for c in span.get("chars", ())]
+                         for span in self.page.text_trace() for c in span.get("chars", ())]
             except Exception:                  # a failed pass leaves the order unknown
                 return None
             at = _align_drawings(ops, self.drawn)
@@ -514,27 +505,6 @@ def _logged_as(kind, box, typ, rect):
             and rect[2] <= box[2] + 0.5 and rect[3] <= box[3] + 0.5)
 
 
-# One character pass at a time while PyMuPDF's process-wide quad-corrections switch is flipped.
-_QUAD_LOCK = threading.Lock()
-
-
-def _rawdict_corrected(page):
-    """The page's rawdict with PyMuPDF's quad corrections on, whatever the caller's setting:
-    importing pymupdf4llm turns them off for the whole process, and every span then reports
-    MuPDF's default ascender and descender whatever its font. The caller's setting is restored
-    after; calls here run one at a time, though other threads' PyMuPDF calls still see the switch
-    while it is flipped (PyMuPDF is not thread-safe anyway)."""
-    with _QUAD_LOCK:
-        off = pymupdf.TOOLS.unset_quad_corrections()
-        if not off:
-            return page.get_text("rawdict", flags=pymupdf.TEXTFLAGS_WORDS)
-        pymupdf.TOOLS.unset_quad_corrections(False)
-        try:
-            return page.get_text("rawdict", flags=pymupdf.TEXTFLAGS_WORDS)
-        finally:
-            pymupdf.TOOLS.unset_quad_corrections(off)
-
-
 def _attaches(c):
     """A combining mark, or a format character (a joiner, a soft hyphen): part of the character
     before it, so it neither sets a word's em nor its baseline, and is never a base an overlay
@@ -576,7 +546,7 @@ def _word_baseline(chars, cx, dx, dy):
     if c * c - s * s < 0.25:                 # steeper than about 35 degrees: no baseline to use
         return None
     slope, k = dy / dx, c * c - s * s
-    small = pymupdf.TOOLS.set_small_glyph_heights()
+    small = _backend.small_glyph_heights()
     ems, chs = [], []
     for ch, asc, desc, *_ in chars:
         em = _char_em(ch, asc, desc, c, s, k, small)
@@ -610,7 +580,7 @@ def _char_band(char, dx, dy):
     if c * c - s * s < 0.25:
         return None
     slope, k = dy / dx, c * c - s * s
-    em = _char_em(ch, asc, desc, c, s, k, pymupdf.TOOLS.set_small_glyph_heights())
+    em = _char_em(ch, asc, desc, c, s, k, _backend.small_glyph_heights())
     if not (em > 0 and math.isfinite(em)):
         return None
     b, (ox, oy) = ch["bbox"], ch["origin"]
@@ -891,9 +861,10 @@ def _garbled_text(text, fonts=None):
 def _math_font_draws_scripts(page):
     """Whether a span in a math font on the page holds a _SCRIPTS character: a page-fonts check,
     then one span-level pass (much cheaper than the per-character one)."""
-    if not any(_MATH_FONT.search(f[3]) for f in page.get_fonts()):
+    page = _backend.page(page)
+    if not any(_MATH_FONT.search(f) for f in page.font_names()):
         return False
-    for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_WORDS).get("blocks", []):
+    for block in page.text_dict().get("blocks", []):
         for line in block.get("lines", []):
             for span in line.get("spans", []):
                 if _MATH_FONT.search(span.get("font", "")) and any(
@@ -908,7 +879,7 @@ def _garbled_words(page, words=None, chars=None):
     detectors share) makes, only when a math font on the page draws a character of _SCRIPTS and a
     word holds one that nothing else flags."""
     if words is None:
-        words = page.get_text("words")
+        words = _backend.page(page).words()
     out, math_font = [], None
     for w in words:
         verdict = _text_verdict(w[4])
@@ -1143,7 +1114,7 @@ def native_page_strikes(page, page_index, words=None, _chars=None, _garbled=None
     optionally supplies the page's garbled ``get_text("words")`` entries, when the caller has them.
     """
     if words is None:
-        words = page.get_text("words")
+        words = _backend.page(page).words()
     items = []                                # (word, text, overlay mask, kept indices, sized)
     for w in words:
         txt, over, keep = _split_overlay(w[4])
@@ -1322,16 +1293,16 @@ def native_flag_strikes(page, page_index, words=None, _chars=None, _garbled=None
             f"traceback). Run `pip install -U 'pymupdf>={want}'`, or use method='vector' or "
             "'annot', which do not collect vectors.")
 
-    flags = pymupdf.TEXTFLAGS_DICT | pymupdf.TEXT_COLLECT_STYLES | pymupdf.TEXT_COLLECT_VECTORS
-    strike_bit = pymupdf.mupdf.FZ_STEXT_STRIKEOUT
+    page = _backend.page(page)
+    strike_bit = _backend.STRIKEOUT_FLAG
     if words is None:
-        words = page.get_text("words")
+        words = page.words()
     page_words = [w for w in words if w[4].strip()]
     if not page_words:
         return []
 
     rects = []
-    for block in page.get_text("dict", flags=flags).get("blocks", []):
+    for block in page.strikeout_dict().get("blocks", []):
         for line in block.get("lines", []):
             dx, dy = line.get("dir", (1, 0))
             if (abs(dx), abs(dy)) not in ((1, 0), (0, 1)):     # strikeout is axis-parallel only
@@ -1366,27 +1337,22 @@ def native_annot_strikes(page, page_index, words=None, _chars=None, _garbled=Non
     ``text`` and ``chars`` are not what the page shows (see :func:`_garbled_text`). ``_garbled``
     optionally supplies the page's garbled ``get_text("words")`` entries, when the caller has them.
     """
+    page = _backend.page(page)
     if words is None:
-        words = page.get_text("words")
+        words = page.words()
     page_words = [w for w in words if w[4].strip()]
     if not page_words:
         return []
     chars = _chars if _chars is not None else _PageChars(page)
 
     records = {}                               # (bbox_frac, text) -> best record
-    for annot in page.annots():
-        try:
-            if annot.type[1] != "StrikeOut":
-                continue
-        except (AttributeError, IndexError, TypeError):
-            continue
-        if annot.flags & (pymupdf.PDF_ANNOT_IS_HIDDEN | pymupdf.PDF_ANNOT_IS_NO_VIEW):
+    for annot in page.annotations("StrikeOut"):
+        if annot.hidden:
             continue
         rects = _annot_quad_rects(annot)
         if not rects:
             continue
-        info = annot.info or {}
-        stroke = (annot.colors or {}).get("stroke")
+        info, stroke = annot.info, annot.stroke
         extra = {"annot_author": info.get("title") or None,
                  "annot_created": info.get("creationDate") or None,
                  "annot_modified": info.get("modDate") or None,
@@ -1404,9 +1370,10 @@ def native_annot_strikes(page, page_index, words=None, _chars=None, _garbled=Non
 
 
 def _annot_quad_rects(annot):
-    """A markup annotation's QuadPoints -> list of ``(x0, y0, x1, y1)`` rects (unrotated text
-    space), one per struck quad (a multi-line strikeout has several). Vertices arrive as points in
-    groups of four; fall back to the annotation /Rect when QuadPoints are absent."""
+    """A markup annotation's (:class:`_backend.Annot`) QuadPoints -> list of ``(x0, y0, x1, y1)``
+    rects (unrotated text space), one per struck quad (a multi-line strikeout has several).
+    Vertices arrive as points in groups of four; fall back to the annotation /Rect when QuadPoints
+    are absent."""
     verts = annot.vertices
     if verts and len(verts) >= 4 and len(verts) % 4 == 0:
         rects = []
@@ -1477,7 +1444,7 @@ def page_strikes(page, page_index, method="vector", words=None, _garbled=None, _
     _PageChars, when the caller has them.
     """
     if words is None:
-        words = page.get_text("words")
+        words = _backend.page(page).words()
     chars = _chars if _chars is not None else _PageChars(page)   # one character extraction
     if method == "vector":
         return native_page_strikes(page, page_index, words, _chars=chars, _garbled=_garbled)
@@ -1520,42 +1487,13 @@ def native_doc_strikes(doc, method="vector"):
     InvalidPdfError when MuPDF repairs the damaged file as it reads the pages and the page count
     changes."""
     from .detect import _check_page_count, _page      # detect imports this module
+    doc = _backend.doc(doc)
     out, count = [], doc.page_count
     for pno in range(count):
         page = _page(doc, pno, count)
-        out.extend(page_strikes(page, pno, method, words=page.get_text("words")))
+        out.extend(page_strikes(page, pno, method, words=page.words()))
     _check_page_count(doc, count)
     return out
-
-
-# One pymupdf4llm call at a time: _stdout_to_stderr() switches process-wide streams, and two calls
-# that overlapped would each restore what the other switched in, leaving stdout on stderr for good.
-# PyMuPDF is not thread-safe either, so this costs no real parallelism.
-_MARKDOWN_LOCK = threading.Lock()
-
-
-@contextlib.contextmanager
-def _stdout_to_stderr():
-    """Send what pymupdf4llm prints to stderr instead of stdout while it runs. On PyMuPDF 2.0 its
-    layout parser ends every call with a "=== Document parser messages ===" banner ("RapidOCR is
-    missing" without RapidOCR, "Using RapidOCR" with it), written with print() and
-    pymupdf.message(), and older releases print a hint on their first call; a library call must not
-    write to its caller's stdout. pymupdf.message() writes to the stream PyMuPDF captured at import,
-    so redirecting sys.stdout alone misses it; that stream is switched only while it is still the
-    default, so a caller who routed PyMuPDF's messages elsewhere keeps that, and only to a stderr
-    with the flush() set_messages() asserts on. Both switches are process-wide while they last:
-    callers hold _MARKDOWN_LOCK."""
-    prev = getattr(pymupdf, "_g_out_message", None)     # PyMuPDF has no public getter
-    swap = (prev is not None and hasattr(sys.stderr, "flush")
-            and (prev is sys.stdout or prev is sys.__stdout__))
-    if swap:
-        pymupdf.set_messages(stream=sys.stderr)
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
-            yield
-    finally:
-        if swap:
-            pymupdf.set_messages(stream=prev)
 
 
 def native_markdown(doc):
@@ -1563,14 +1501,7 @@ def native_markdown(doc):
     the ``[markdown]`` extra; used only for its richer layout (headings, tables, columns). The
     strikeout signal itself is base-PyMuPDF (see :func:`native_flag_strikes`). Anything
     pymupdf4llm prints goes to stderr, and calls from several threads run one at a time."""
-    with _MARKDOWN_LOCK, _stdout_to_stderr():
-        try:
-            import pymupdf4llm
-        except ImportError as e:
-            raise ImportError(
-                "native_markdown/clean_markdown require the [markdown] extra: "
-                'pip install "pdf-strikethrough-detect[markdown]"') from e
-        return pymupdf4llm.to_markdown(doc, show_progress=False)
+    return _backend.markdown(_backend.doc(doc).lib)
 
 
 _STRIKE_SPAN = re.compile(r"~~(.*?)~~", re.S)
