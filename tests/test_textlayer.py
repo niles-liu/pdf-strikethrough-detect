@@ -36,14 +36,16 @@ class _Pdf:
                         f"/Descent {desc} /CapHeight 700 /StemV {stem} >>")
 
     def build(self, pages, fonts=None, gstates="", xobjects="", pages_extra="",
-              media="[0 0 612 792]"):
+              media="[0 0 612 792]", props="", catalog=""):
         """`pages`: content strings, or (content, page dict extras) pairs; `pages_extra` goes in
-        the /Pages node; `media` is each page's /MediaBox (None: none of its own)."""
+        the /Pages node; `media` is each page's /MediaBox (None: none of its own); `props` the
+        resources' /Properties entries; `catalog` extra catalog entries."""
         fonts = {**FONTS, **(fonts or {})}
         fids = {k: v if isinstance(v, int) else self.add(v) for k, v in fonts.items()}
         res = ("<< /Font << " + " ".join(f"/{k} {v} 0 R" for k, v in fids.items()) + " >> "
                + (f"/ExtGState << {gstates} >> " if gstates else "")
-               + (f"/XObject << {xobjects} >> " if xobjects else "") + ">>")
+               + (f"/XObject << {xobjects} >> " if xobjects else "")
+               + (f"/Properties << {props} >> " if props else "") + ">>")
         pages_id = len(self.objs) + 1 + 2 * len(pages)
         kids = []
         for p in pages:
@@ -54,7 +56,7 @@ class _Pdf:
                                  f"{extra} /Resources {res} /Contents {c} 0 R >>"))
         assert self.add(f"<< /Type /Pages /Count {len(kids)} /Kids ["
                         + " ".join(f"{k} 0 R" for k in kids) + f"] {pages_extra}>>") == pages_id
-        root = self.add(f"<< /Type /Catalog /Pages {pages_id} 0 R >>")
+        root = self.add(f"<< /Type /Catalog /Pages {pages_id} 0 R {catalog}>>")
         out = bytearray(b"%PDF-1.7\n")
         offs = []
         for i, body in enumerate(self.objs, 1):

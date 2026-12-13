@@ -32,20 +32,20 @@ annotation but the widgets (form fields) in /Annots order, then the widgets in t
 placed by its appearance's /BBox and /Matrix fitted to its /Rect. It leaves out Link and Popup
 annotations and those flagged Hidden, NoView or Invisible. PDFium's page leaves annotations out,
 so :func:`flattened` gives a copy of the page with those appearances drawn into its content, and
-the drawings, paint log, text and words are read from that copy.
+the drawings, paint log, text and words are read from that copy. Optional content hidden when the
+document opens is left out (:mod:`._optional_content`), as MuPDF leaves it out.
 
 Known differences: a path filled with a shading pattern reads as a white fill (MuPDF: no drawing,
-a shading); content in a hidden optional-content group is read (MuPDF leaves it out). An
-annotation with no appearance stream gets PDFium's own where it makes one (Text, FreeText,
-Square, Circle, Highlight, Underline, Squiggly, StrikeOut, Ink), drawn differently from the one
-MuPDF makes (a StrikeOut's line at half the height and 1 pt wide, where MuPDF's sits at four
-sevenths and is a sixteenth of the height wide); MuPDF also makes one for eight more subtypes and
-for a text field from its value, which are left out here. MuPDF also remakes a text field's
-appearance from its value when the form asks for it (/NeedAppearances); here the stored one is
-read. An appearance whose /BBox has no width or height, or that has none, is left out (MuPDF
-draws it squashed onto an edge of the /Rect); one that names an appearance state it does not
-have is left out (MuPDF draws a check mark for a check box); a dictionary of states with no /AS
-paints one of them (MuPDF: none).
+a shading). An annotation with no appearance stream gets PDFium's own where it makes one (Text,
+FreeText, Square, Circle, Highlight, Underline, Squiggly, StrikeOut, Ink), drawn differently from
+the one MuPDF makes (a StrikeOut's line at half the height and 1 pt wide, where MuPDF's sits at
+four sevenths and is a sixteenth of the height wide); MuPDF also makes one for eight more
+subtypes and for a text field from its value, which are left out here. MuPDF also remakes a text
+field's appearance from its value when the form asks for it (/NeedAppearances); here the stored
+one is read. An appearance whose /BBox has no width or height, or that has none, is left out
+(MuPDF draws it squashed onto an edge of the /Rect); one that names an appearance state it does
+not have is left out (MuPDF draws a check mark for a check box); a dictionary of states with no
+/AS paints one of them (MuPDF: none). Optional content: see :mod:`._optional_content`.
 """
 from __future__ import annotations
 

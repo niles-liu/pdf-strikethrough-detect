@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format follows
   3-Clause with Apache 2.0 parts, and the libraries built into PDFium carry their own licenses,
   listed in pypdfium2's wheels. The new reader is not used by default yet, so detection output is
   unchanged.
+- New required dependency: pypdf 5.0.1 or later (BSD 3-Clause), which the new reader uses to find
+  the optional content (layers) a document hides when it opens and leave it out. Not used by
+  default yet either.
 
 ## [0.14.2] - 2026-11-07
 

@@ -131,14 +131,16 @@ def _plain(v):
 
 class _Pdfium:
     """The PDFium side of one MuPDF document: its PDFium document (``doc``), the pages loaded
-    from it (``pages``) and those as MuPDF paints them (``painted``), all by page number, and the
+    from it (``pages``) and those as MuPDF paints them (``painted``), all by page number, the
     document holding the copies of pages with annotations flattened in (``copies``, made on
-    first need)."""
+    first need), and whether ``doc`` is a copy with hidden optional content marked
+    (``hidden``: :func:`_optional_content.visible_copy`)."""
 
-    __slots__ = ("doc", "pages", "painted", "copies")
+    __slots__ = ("doc", "pages", "painted", "copies", "hidden")
 
-    def __init__(self, doc):
+    def __init__(self, doc, hidden=False):
         self.doc, self.pages, self.painted, self.copies = doc, {}, {}, None
+        self.hidden = hidden
 
 
 # One character pass at a time while PyMuPDF's process-wide quad-corrections switch is flipped.
@@ -178,11 +180,12 @@ class Page:
         """The PDFium side of this page's document (:class:`_Pdfium`), opened once per MuPDF
         document: from its file, or from MuPDF's own copy of it (its bytes, or a PDF made from
         another format) when it has no file, was changed in memory or was repaired on opening,
-        so both read the same pages."""
+        so both read the same pages. When some optional content is hidden, the copy
+        :func:`_optional_content.visible_copy` writes of it instead."""
         lib = self._p.parent
         held = getattr(lib, _PDFIUM_ATTR, None)
         if held is None:
-            from . import _textlayer
+            from . import _optional_content, _textlayer
             name = getattr(lib, "name", "") or ""
             if not lib.is_pdf:
                 source = lib.convert_to_pdf()
@@ -190,7 +193,9 @@ class Page:
                 source = name
             else:
                 source = lib.tobytes()
-            held = _Pdfium(_textlayer.open_document(source))
+            copy = _optional_content.visible_copy(source)
+            held = _Pdfium(_textlayer.open_document(source if copy is None else copy),
+                           hidden=copy is not None)
             setattr(lib, _PDFIUM_ATTR, held)
         return held
 
@@ -204,8 +209,9 @@ class Page:
     def _painted_page(self):
         """This page in PDFium as MuPDF paints it, read once: when MuPDF paints any of its
         annotations, a copy with their appearances flattened into its content
-        (:func:`_graphics.flattened`), else the page itself. Text and graphics are read from
-        it."""
+        (:func:`_graphics.flattened`), else the page itself; without the objects in hidden
+        optional content (:func:`_optional_content.drop_hidden`). Text and graphics are read
+        from it."""
         held, pno = self._pdfium(), self._p.number
         if pno not in held.painted:
             from . import _graphics
@@ -214,7 +220,11 @@ class Page:
                 if held.copies is None:
                     held.copies = _graphics.new_document()
                 copy = _graphics.flattened(page, pno, held.copies)
-            held.painted[pno] = page if copy is None else copy
+            painted = page if copy is None else copy
+            if held.hidden:
+                from . import _optional_content
+                _optional_content.drop_hidden(painted.raw)
+            held.painted[pno] = painted
         return held.painted[pno]
 
     def _layer(self):
