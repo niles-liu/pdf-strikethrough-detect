@@ -27,8 +27,25 @@ page space: a point ``(x, y)`` of PDF space is ``(x - crop.left, crop.top - y)``
   shading. A drawing's ``seqno`` and a text object's trace ``seqno`` are their entry's index.
 - **Image boxes:** images (inline ones too) and shadings, by their bounds.
 
+Annotations. MuPDF paints each annotation's appearance after the page's own content: every
+annotation but the widgets (form fields) in /Annots order, then the widgets in that order, each
+placed by its appearance's /BBox and /Matrix fitted to its /Rect. It leaves out Link and Popup
+annotations and those flagged Hidden, NoView or Invisible. PDFium's page leaves annotations out,
+so :func:`flattened` gives a copy of the page with those appearances drawn into its content, and
+the drawings, paint log, text and words are read from that copy.
+
 Known differences: a path filled with a shading pattern reads as a white fill (MuPDF: no drawing,
-a shading); content in a hidden optional-content group is read (MuPDF leaves it out).
+a shading); content in a hidden optional-content group is read (MuPDF leaves it out). An
+annotation with no appearance stream gets PDFium's own where it makes one (Text, FreeText,
+Square, Circle, Highlight, Underline, Squiggly, StrikeOut, Ink), drawn differently from the one
+MuPDF makes (a StrikeOut's line at half the height and 1 pt wide, where MuPDF's sits at four
+sevenths and is a sixteenth of the height wide); MuPDF also makes one for eight more subtypes and
+for a text field from its value, which are left out here. MuPDF also remakes a text field's
+appearance from its value when the form asks for it (/NeedAppearances); here the stored one is
+read. An appearance whose /BBox has no width or height, or that has none, is left out (MuPDF
+draws it squashed onto an edge of the /Rect); one that names an appearance state it does not
+have is left out (MuPDF draws a check mark for a check box); a dictionary of states with no /AS
+paints one of them (MuPDF: none).
 """
 from __future__ import annotations
 
@@ -36,9 +53,11 @@ import ctypes
 import math
 import struct
 
+import pypdfium2 as pdfium
 import pypdfium2.raw as R
 
 from ._backend import Point, Rect
+from ._textlayer import page_box
 
 _TEXT_KINDS = {0: "fill-text", 1: "stroke-text", 2: "fill-text", 3: "ignore-text",
                4: "fill-text", 5: "stroke-text", 6: "fill-text"}     # 7: clip only, not painted
@@ -120,7 +139,7 @@ class PageGraphics:
 
     def __init__(self, page):
         self.drawings, self.log, self.images, self.text_ops = [], [], [], []
-        L, _B, _R, T = page.get_cropbox()
+        L, _B, _R, T = page_box(page)
         self._L, self._T = L, T
         raw = page.raw
         self._walk(R.FPDFPage_CountObjects(raw), lambda i: R.FPDFPage_GetObject(raw, i), None)
@@ -236,3 +255,116 @@ class PageGraphics:
                         (ord(ch.c[0]), None, ch.origin, ch.bbox))
         return [{"seqno": t[0], "type": t[1], "opacity": t[2], "chars": chars.get(k, [])}
                 for k, t in enumerate(self.text_ops) if t is not None]
+
+
+# ---- annotations ------------------------------------------------------------------------------
+_NOT_PAINTED = (R.FPDF_ANNOT_LINK, R.FPDF_ANNOT_POPUP)
+_LEFT_OUT = R.FPDF_ANNOT_FLAG_INVISIBLE | R.FPDF_ANNOT_FLAG_HIDDEN | R.FPDF_ANNOT_FLAG_NOVIEW
+
+
+def _annotations(raw_page):
+    """``(subtype, flags, has an /AP)`` per annotation of a page, in /Annots order (None for one
+    PDFium cannot open)."""
+    out = []
+    for i in range(R.FPDFPage_GetAnnotCount(raw_page)):
+        annot = R.FPDFPage_GetAnnot(raw_page, i)
+        if not annot:
+            out.append(None)
+            continue
+        try:
+            out.append((R.FPDFAnnot_GetSubtype(annot), R.FPDFAnnot_GetFlags(annot),
+                        bool(R.FPDFAnnot_HasKey(annot, b"AP"))))
+        finally:
+            R.FPDFPage_CloseAnnot(annot)
+    return out
+
+
+def _painted(info):
+    return info is not None and info[0] not in _NOT_PAINTED and not info[1] & _LEFT_OUT
+
+
+def paints_annotations(page):
+    """Whether MuPDF paints any of the page's annotations (see the module docstring)."""
+    return any(_painted(a) for a in _annotations(page.raw))
+
+
+def new_document():
+    """An empty PDFium document, for :func:`flattened`'s copies."""
+    return pdfium.PdfDocument.new()
+
+
+def _keep_painted(raw_page, need_appearance):
+    """Remove the page's annotations MuPDF does not paint (and, with `need_appearance`, those
+    with no appearance stream); return the rest as :func:`_annotations` reads them."""
+    kept = []
+    for i, info in reversed(list(enumerate(_annotations(raw_page)))):
+        if _painted(info) and (info[2] or not need_appearance):
+            kept.append(info)
+        else:
+            R.FPDFPage_RemoveAnnot(raw_page, i)
+    kept.reverse()
+    return kept
+
+
+def _make_appearances(raw_page):
+    """Have PDFium write the appearance streams it makes for annotations that have none: it does
+    when it renders the page with its annotations (here into one pixel)."""
+    bitmap = R.FPDFBitmap_Create(1, 1, 0)
+    if not bitmap:
+        return
+    try:
+        R.FPDF_RenderPageBitmap(bitmap, raw_page, 0, 0, 1, 1, 0, R.FPDF_ANNOT)
+    finally:
+        R.FPDFBitmap_Destroy(bitmap)
+
+
+def _widgets_last(raw_page, widgets):
+    """Move the flattened widgets' appearances after every other annotation's. Flattening draws
+    the appearances inside one form, the page's last object (drawn with no transform), one form
+    each in /Annots order (`widgets`: whether each is a widget); a page that does not hold that
+    keeps /Annots order."""
+    n = R.FPDFPage_CountObjects(raw_page)
+    outer = R.FPDFPage_GetObject(raw_page, n - 1) if n else None
+    if (not outer or R.FPDFPageObj_GetType(outer) != R.FPDF_PAGEOBJ_FORM
+            or R.FPDFFormObj_CountObjects(outer) != len(widgets)):
+        return
+    m = R.FS_MATRIX()
+    R.FPDFPageObj_GetMatrix(outer, m)
+    if (m.a, m.b, m.c, m.d, m.e, m.f) != (1, 0, 0, 1, 0, 0):
+        return
+    forms = [R.FPDFFormObj_GetObject(outer, j) for j in range(len(widgets))]
+    if any(R.FPDFPageObj_GetType(f) != R.FPDF_PAGEOBJ_FORM for f in forms):
+        return
+    moving = [f for f, w in zip(forms, widgets) if w]
+    for f in moving:
+        R.FPDFFormObj_RemoveObject(outer, f)
+    for f in moving:
+        R.FPDFPage_InsertObject(raw_page, f)
+
+
+def flattened(page, index, into):
+    """`page` (a ``pypdfium2.PdfPage``, page `index` of its document) as MuPDF paints it, with
+    its annotations' appearances drawn after its content (see the module docstring): a copy
+    imported into the document `into` (:func:`new_document`) with the appearances flattened into
+    its content, or None when the page has no annotation MuPDF paints. The page itself is not
+    changed."""
+    if not paints_annotations(page):
+        return None
+    at = R.FPDF_GetPageCount(into.raw)
+    if not R.FPDF_ImportPagesByIndex(into.raw, page.pdf.raw, (ctypes.c_int * 1)(index), 1, at):
+        return None
+    copy = into[at]
+    kept = _keep_painted(copy.raw, need_appearance=False)
+    if not all(has_ap for _, _, has_ap in kept):
+        _make_appearances(copy.raw)
+        kept = _keep_painted(copy.raw, need_appearance=True)
+    done = bool(kept) and R.FPDFPage_Flatten(copy.raw, R.FLAT_NORMALDISPLAY) == R.FLATTEN_SUCCESS
+    copy.close()                         # flattening rewrites the page: read it again
+    if not done:
+        R.FPDFPage_Delete(into.raw, at)
+        return None
+    copy = into[at]
+    widgets = [sub == R.FPDF_ANNOT_WIDGET for sub, _, _ in kept]
+    if widgets != sorted(widgets):       # a widget before another annotation
+        _widgets_last(copy.raw, widgets)
+    return copy

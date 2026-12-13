@@ -5,7 +5,7 @@ Every rule here was measured on PyMuPDF's output (MuPDF, the C library under it,
 own corrections) with synthetic pages, and checked on the public corpus: that output is the
 specification, their code is not. Coordinates are MuPDF's unrotated page space: the page's
 /Rotate is cleared in memory while PDFium builds its text page, and a point ``(x, y)`` of PDF
-space is ``(x - crop.left, crop.top - y)``.
+space is ``(x - crop.left, crop.top - y)``, the crop box as :func:`page_box` reads it.
 
 Characters. PDFium's text page lists them with characters of its own (spaces and line breaks it
 infers), dropped here: words are split from geometry instead. They are read in content order:
@@ -217,6 +217,16 @@ def _then(m, n):
             e * A + f * C + E, e * B + f * D + F)
 
 
+def page_box(page):
+    """The box a page's coordinates are measured from, ``(left, bottom, right, top)`` in PDF
+    space: its crop box (else its media box), inherited from the page tree when the page has
+    none of its own, cut to the media box. (pypdfium2's ``get_cropbox`` reads only the page's
+    own entries, and falls back to US Letter.)"""
+    r = R.FS_RECTF()
+    R.FPDF_GetPageBoundingBox(page.raw, r)
+    return r.left, r.bottom, r.right, r.top
+
+
 def _text_objects(raw_page):
     """The page's text objects in content order (form XObjects read in place), as
     ``(address, object, form matrix, index)``: the matrix that takes the object's own to page
@@ -278,7 +288,7 @@ class TextLayer:
                     f.raw = None
 
     def _read_chars(self, page, tp, opened, undo):
-        L, B, Rr, T = page.get_cropbox()
+        L, B, Rr, T = page_box(page)
         runs = {}
         objects = _text_objects(page.raw)
         order = {obj[0]: k for k, obj in enumerate(objects)}

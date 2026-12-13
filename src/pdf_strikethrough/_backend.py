@@ -129,6 +129,18 @@ def _plain(v):
     return v
 
 
+class _Pdfium:
+    """The PDFium side of one MuPDF document: its PDFium document (``doc``), the pages loaded
+    from it (``pages``) and those as MuPDF paints them (``painted``), all by page number, and the
+    document holding the copies of pages with annotations flattened in (``copies``, made on
+    first need)."""
+
+    __slots__ = ("doc", "pages", "painted", "copies")
+
+    def __init__(self, doc):
+        self.doc, self.pages, self.painted, self.copies = doc, {}, {}, None
+
+
 # One character pass at a time while PyMuPDF's process-wide quad-corrections switch is flipped.
 _QUAD_LOCK = threading.Lock()
 
@@ -162,15 +174,15 @@ class Page:
         r.normalize()
         return Rect(r.x0, r.y0, r.x1, r.y1)
 
-    def _pdfium_page(self):
-        """This page in PDFium: the PDFium document is opened once per MuPDF document, from its
-        file, or from MuPDF's own copy of it (its bytes, or a PDF made from another format) when
-        it has no file, was changed in memory or was repaired on opening, so both read the same
-        pages."""
-        from . import _textlayer
+    def _pdfium(self):
+        """The PDFium side of this page's document (:class:`_Pdfium`), opened once per MuPDF
+        document: from its file, or from MuPDF's own copy of it (its bytes, or a PDF made from
+        another format) when it has no file, was changed in memory or was repaired on opening,
+        so both read the same pages."""
         lib = self._p.parent
         held = getattr(lib, _PDFIUM_ATTR, None)
         if held is None:
+            from . import _textlayer
             name = getattr(lib, "name", "") or ""
             if not lib.is_pdf:
                 source = lib.convert_to_pdf()
@@ -178,20 +190,39 @@ class Page:
                 source = name
             else:
                 source = lib.tobytes()
-            held = (_textlayer.open_document(source), {})
+            held = _Pdfium(_textlayer.open_document(source))
             setattr(lib, _PDFIUM_ATTR, held)
-        pdoc, pages = held
-        pno = self._p.number
-        if pno not in pages:
-            pages[pno] = pdoc[pno]
-        return pages[pno]
+        return held
+
+    def _pdfium_page(self):
+        """This page in PDFium, loaded once."""
+        held, pno = self._pdfium(), self._p.number
+        if pno not in held.pages:
+            held.pages[pno] = held.doc[pno]
+        return held.pages[pno]
+
+    def _painted_page(self):
+        """This page in PDFium as MuPDF paints it, read once: when MuPDF paints any of its
+        annotations, a copy with their appearances flattened into its content
+        (:func:`_graphics.flattened`), else the page itself. Text and graphics are read from
+        it."""
+        held, pno = self._pdfium(), self._p.number
+        if pno not in held.painted:
+            from . import _graphics
+            page, copy = self._pdfium_page(), None
+            if _graphics.paints_annotations(page):
+                if held.copies is None:
+                    held.copies = _graphics.new_document()
+                copy = _graphics.flattened(page, pno, held.copies)
+            held.painted[pno] = page if copy is None else copy
+        return held.painted[pno]
 
     def _layer(self):
         """This page's PDFium text layer, read once per page object."""
         layer = getattr(self._p, _LAYER_ATTR, None)
         if layer is None:
             from . import _textlayer
-            layer = _textlayer.TextLayer(self._pdfium_page())
+            layer = _textlayer.TextLayer(self._painted_page())
             setattr(self._p, _LAYER_ATTR, layer)
         return layer
 
@@ -200,7 +231,7 @@ class Page:
         graphics = getattr(self._p, _GRAPHICS_ATTR, None)
         if graphics is None:
             from . import _graphics
-            graphics = _graphics.PageGraphics(self._pdfium_page())
+            graphics = _graphics.PageGraphics(self._painted_page())
             setattr(self._p, _GRAPHICS_ATTR, graphics)
         return graphics
 

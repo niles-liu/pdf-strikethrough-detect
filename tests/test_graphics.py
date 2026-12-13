@@ -4,8 +4,9 @@ byte."""
 import math
 
 import pypdfium2 as pdfium
+import pypdfium2.raw as R
 import pytest
-from test_textlayer import _Pdf
+from test_textlayer import FONTS, _Pdf
 
 from pdf_strikethrough import _backend, _graphics, _textlayer, native
 
@@ -200,3 +201,153 @@ def test_the_backend_switch_reads_the_page_through_pdfium(monkeypatch):
         assert [k for k, _ in page.paint_log()] == [
             "fill-text", "stroke-path", "fill-path", "fill-text"]
     assert found["pdfium"] == found["mupdf"] == [("Struck", 1.0)]
+
+
+# ---- annotations: MuPDF paints their appearances after the page's content ----------------------
+PAGE_TEXT = "BT /H 12 Tf 100 700 Td (page text) Tj ET"
+LINE = "0 0 1 RG 1 w 0 5 m 100 5 l S"                 # across a 100 x 10 appearance
+BOX = "1 0 0 rg 0 0 100 10 re f"
+
+
+def _words_ap(text):
+    return f"BT /H 10 Tf 2 2 Td ({text}) Tj ET"
+
+
+def _annotated(annots, content=PAGE_TEXT, page_extra=""):
+    """One page with annotations, each a dict: ``sub`` (subtype), ``rect`` (default 100 650 200
+    660), ``flags`` (default 4, Print), ``ap`` (its appearance stream's content, or None for
+    none), ``bbox`` and ``matrix`` (the appearance's; default its /Rect's size at the origin),
+    ``extra`` (more of its dictionary)."""
+    pdf = _Pdf()
+    font = pdf.add(FONTS["H"])
+    ids = []
+    for a in annots:
+        x0, y0, x1, y1 = a.get("rect", (100, 650, 200, 660))
+        body = f"<< /Type /Annot /Subtype /{a['sub']} /Rect [{x0} {y0} {x1} {y1}] "
+        body += f"/F {a.get('flags', 4)} "
+        if a.get("ap") is not None:
+            bbox = a.get("bbox", f"0 0 {x1 - x0} {y1 - y0}")
+            form = (f"/Type /XObject /Subtype /Form /BBox [{bbox}] "
+                    + (f"/Matrix [{a['matrix']}] " if "matrix" in a else "")
+                    + f"/Resources << /Font << /H {font} 0 R >> >> ")
+            body += f"/AP << /N {pdf.stream(a['ap'], form)} 0 R >> "
+        ids.append(pdf.add(body + a.get("extra", "") + ">>"))
+    refs = "/Annots [" + " ".join(f"{i} 0 R" for i in ids) + "] "
+    return pdf.build([(content, refs + page_extra)], fonts={"H": font})
+
+
+def _flattened(data):
+    """The page as MuPDF paints it (its source page kept alive too), or None."""
+    page = _page(data)
+    return _graphics.flattened(page, 0, _graphics.new_document()), page
+
+
+def test_annotation_appearances_are_drawn_after_the_page_and_left_off_the_page_itself():
+    data = _annotated([dict(sub="StrikeOut", ap=LINE),
+                       dict(sub="FreeText", rect=(100, 600, 200, 612), ap=_words_ap("free text"))])
+    copy, page = _flattened(data)
+    g = _graphics.PageGraphics(copy)
+    assert [k for k, _ in g.log] == ["fill-text", "stroke-path", "fill-text"]
+    (d,) = g.drawings
+    assert d["seqno"] == 1 and tuple(d["rect"]) == (100, 137, 200, 137)
+    layer = _textlayer.TextLayer(copy)
+    assert [w[4] for w in layer.words()] == ["page", "text", "free", "text"]
+    assert [s["seqno"] for s in g.text_trace(layer)] == [0, 2]
+    # the page itself keeps its annotations and paints none of them
+    assert R.FPDFPage_GetAnnotCount(page.raw) == 2
+    assert [k for k, _ in _graphics.PageGraphics(page).log] == ["fill-text"]
+
+
+@pytest.mark.parametrize("annot", [
+    dict(sub="StrikeOut", ap=LINE, flags=4 | 2),           # Hidden
+    dict(sub="StrikeOut", ap=LINE, flags=4 | 32),          # NoView
+    dict(sub="StrikeOut", ap=LINE, flags=4 | 32 | 256),    # NoView, ToggleNoView
+    dict(sub="StrikeOut", ap=LINE, flags=4 | 1),           # Invisible
+    dict(sub="Link", ap=BOX),
+    dict(sub="Popup", ap=BOX),
+])
+def test_annotations_mupdf_does_not_paint(annot):
+    assert _flattened(_annotated([annot]))[0] is None
+    copy, _ = _flattened(_annotated([annot, dict(sub="Square", rect=(100, 600, 200, 610), ap=BOX)]))
+    assert [(d["type"], tuple(d["rect"])) for d in _graphics.PageGraphics(copy).drawings] == [
+        ("f", (100, 182, 200, 192))]
+
+
+@pytest.mark.parametrize("annot", [
+    dict(sub="Square", rect=(100, 600, 200, 620), ap="1 w 0 0 m 50 0 l 50 10 l S",
+         bbox="0 0 50 10"),                                 # scaled up to the /Rect
+    dict(sub="Square", rect=(100, 600, 200, 620), ap="1 w 0 0 m 20 0 l 20 100 l S",
+         bbox="0 0 20 100", matrix="0 1 -1 0 0 0"),         # turned, then fitted
+    dict(sub="Square", rect=(100, 600, 200, 620), ap="1 w 30 40 m 130 40 l 130 60 l S",
+         bbox="30 40 130 60"),                              # a box off the origin
+])
+def test_an_appearance_is_fitted_to_its_rect(annot):
+    copy, _ = _flattened(_annotated([annot]))
+    (d,) = _graphics.PageGraphics(copy).drawings
+    assert tuple(round(v, 3) for v in d["rect"]) == (100, 172, 200, 192)
+
+
+def test_widgets_are_painted_after_the_other_annotations():
+    field = "/FT /Tx /T (f{}) "
+    data = _annotated([dict(sub="Widget", ap=_words_ap("one"), extra=field.format(1)),
+                       dict(sub="StrikeOut", rect=(100, 630, 200, 640), ap=LINE),
+                       dict(sub="Widget", rect=(100, 610, 200, 620), ap=_words_ap("two"),
+                            extra=field.format(2)),
+                       dict(sub="Square", rect=(100, 590, 200, 600), ap=BOX)])
+    copy, _ = _flattened(data)
+    g = _graphics.PageGraphics(copy)
+    assert [k for k, _ in g.log] == ["fill-text", "stroke-path", "fill-path", "fill-text",
+                                     "fill-text"]
+    layer = _textlayer.TextLayer(copy)
+    assert [("".join(chr(c[0]) for c in s["chars"]), s["seqno"])
+            for s in g.text_trace(layer)] == [("page text", 0), ("one", 3), ("two", 4)]
+
+
+def test_an_annotation_without_an_appearance_gets_pdfiums_where_it_makes_one():
+    """A known difference: MuPDF makes its own (this line 4/7 down and 0.625 wide), and one
+    for a Line too."""
+    quads = "/QuadPoints [100 660 200 660 100 650 200 650] /C [1 0 0] "
+    copy, _ = _flattened(_annotated([dict(sub="StrikeOut", extra=quads)]))
+    (d,) = _graphics.PageGraphics(copy).drawings
+    assert (tuple(d["rect"]), d["width"], d["color"]) == ((100, 137, 200, 137), 1, (1, 0, 0))
+    into = _graphics.new_document()
+    line = _annotated([dict(sub="Line", extra="/L [100 655 200 655] /C [1 0 0] ")])
+    assert _graphics.flattened(_page(line), 0, into) is None
+    assert len(into) == 0                                   # the copy is not kept
+
+
+def test_annotations_in_a_rotated_and_cropped_page_read_like_its_content():
+    data = _annotated([dict(sub="FreeText", ap=_words_ap("free"))],
+                      page_extra="/CropBox [50 60 562 742] /Rotate 90")
+    copy, _ = _flattened(data)
+    words = {w[4]: tuple(round(v, 2) for v in w[:4]) for w in _textlayer.TextLayer(copy).words()}
+    assert words["page"] == (50, 29.1, 76.69, 45.59)
+    assert words["free"] == (52, 79.25, 69.23, 92.99)
+
+
+def test_the_backend_reads_annotations_as_mupdf_paints_them(monkeypatch):
+    """Both libraries read the same annotated page alike: a struck word under a StrikeOut's
+    appearance, a NoView one and a Link's appearance left out, widgets painted last."""
+    import pymupdf
+    content = PAGE_TEXT + " BT /H 12 Tf 100 600 Td (struck words) Tj ET"
+
+    def strike(x0, x1, y=600, **kw):     # a red line 4 pt up, across the box
+        return dict(sub="StrikeOut", rect=(x0, y, x1, y + 12),
+                    ap=f"1 0 0 RG 1 w 0 4 m {x1 - x0} 4 l S", **kw)
+
+    data = _annotated([dict(sub="Widget", rect=(300, 700, 400, 712), ap=_words_ap("field"),
+                            extra="/FT /Tx /T (f1) "),
+                       strike(99, 135),                              # over 'struck'
+                       strike(100, 150, y=700, flags=4 | 32),        # NoView, over 'page text'
+                       {**strike(140, 200), "sub": "Link"}],         # a Link's, over 'words'
+                      content=content)
+    seen = {}
+    for lib in ("mupdf", "pdfium"):
+        monkeypatch.setattr(_backend, "GRAPHICS_LIBRARY", lib)
+        monkeypatch.setattr(_backend, "TEXT_LIBRARY", lib)
+        page = _backend.Page(pymupdf.open(stream=data, filetype="pdf")[0])
+        seen[lib] = ([k for k, _ in page.paint_log()], [w[4] for w in page.words()],
+                     [(r["text"], r["coverage"]) for r in native.page_strikes(page, 0)])
+    assert seen["pdfium"] == seen["mupdf"]
+    assert seen["mupdf"] == (["fill-text", "fill-text", "stroke-path", "fill-text"],
+                             ["page", "text", "struck", "words", "field"], [("struck", 1.0)])
