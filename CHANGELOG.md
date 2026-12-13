@@ -9,6 +9,9 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 - README: the License section says that PyMuPDF, a required dependency, is licensed under the GNU
   AGPL v3.0 or commercially by Artifex, as is pymupdf4llm for the `markdown` extra.
+- The `markdown` extra on Python 3.10 no longer accepts pymupdf4llm 1.27.x or 1.28.0: each pins a
+  pymupdf_layout release licensed Polyform Noncommercial, not AGPL. Fresh installs already took
+  1.28.2, which is unaffected.
 
 ## [0.14.2] - 2026-11-07
 
