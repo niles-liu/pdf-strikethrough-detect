@@ -319,4 +319,8 @@ don't recognize. The telemetry report has its own `telemetry_version` under the 
 
 ## License
 
-MIT.
+MIT, for this package's own code.
+
+It depends on [PyMuPDF](https://github.com/pymupdf/PyMuPDF), which is licensed under the GNU AGPL
+v3.0 or commercially by Artifex; so is pymupdf4llm, used by the optional `markdown` extra. Using this
+package in a closed-source product or a hosted service may require a PyMuPDF commercial license.
