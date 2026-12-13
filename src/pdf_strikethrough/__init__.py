@@ -94,7 +94,7 @@ def open_pdf(source):
     is not a readable PDF, whose page tree MuPDF cannot walk, or whose page count changes as MuPDF
     repairs it while loading the pages. Loads every page once to check; to read a few pages of an
     untrusted file, pass it to ``detect_pdf`` with ``pages=``."""
-    return detect._open_doc(source)[0]
+    return detect._open_doc(source)[0].lib
 
 
 def render_page_gray(page, dpi=lines.RENDER_DPI):
@@ -113,7 +113,7 @@ def strikethroughs_in_pdf(source, method="vector") -> "list[StruckWord]":
     ``UserWarning`` naming the scanned pages, because a silent [] on a scan (the package's own
     README opens with one) is the most dangerous confusion it can produce. Route scans through
     ``detect_pdf(..., ocr=...)`` instead."""
-    doc = open_pdf(source)
+    doc = detect._open_doc(source)[0]
     try:
         for note in detect._page_tree_notes(doc):
             _warnings.warn(note, stacklevel=2)
@@ -153,7 +153,7 @@ def clean_markdown(source) -> str:
     leaves them unmarked; this function drops them itself, with their overlays, code blocks
     included. Text the strikeout flag marks is kept where pymupdf4llm sets it as a code block,
     such as a paragraph set entirely in a monospaced font, since it writes no ``~~`` there."""
-    doc = open_pdf(source)
+    doc = detect._open_doc(source)[0]
     try:
         for note in detect._page_tree_notes(doc):
             _warnings.warn(note, stacklevel=2)

@@ -103,10 +103,8 @@ def _open_document(source):
     """`source` (a path, or the bytes read from stdin) as a MuPDF document of any format MuPDF
     reads, as the CLI has always opened it: the package's PDF functions take only PDFs, but the
     CLI sends every file that is not a .docx or an image this way. The caller closes it."""
-    import pymupdf
-    if isinstance(source, (bytes, bytearray)):
-        return pymupdf.open(stream=bytes(source), filetype="pdf")
-    return pymupdf.open(source)
+    from . import _backend
+    return _backend.open_any(source)
 
 
 def _detect_payload(path, opts):

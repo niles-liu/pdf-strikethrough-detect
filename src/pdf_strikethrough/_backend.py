@@ -1,0 +1,523 @@
+"""The PDF library behind the package, and the only module that imports it (PyMuPDF for now).
+
+The rest of the package reads a page through :class:`Page`, which gives it MuPDF's data shapes
+(``get_text`` words and rawdict, ``get_drawings``, the paint log and the text trace) as plain
+values: tuples, numbers, strings, dicts and lists of them, and the :class:`Point`, :class:`Rect`
+and :class:`Quad` here, never a library object. A function of the public API that is handed a
+library page wraps it with :func:`page`.
+"""
+from __future__ import annotations
+
+import contextlib
+import re
+import sys
+import threading
+from typing import NamedTuple
+
+import pymupdf
+
+
+class Point(NamedTuple):
+    """A point ``(x, y)`` in PDF points."""
+    x: float
+    y: float
+
+
+class Rect:
+    """An axis-aligned box ``(x0, y0, x1, y1)`` in PDF points, also a sequence of those four
+    numbers. ``width`` and ``height`` are 0 for an inverted box; a box with no area is empty."""
+
+    __slots__ = ("x0", "y0", "x1", "y1")
+
+    def __init__(self, x0, y0=None, x1=None, y1=None):
+        if y0 is None:                         # one argument: a sequence of four numbers
+            x0, y0, x1, y1 = x0
+        self.x0, self.y0, self.x1, self.y1 = float(x0), float(y0), float(x1), float(y1)
+
+    @property
+    def width(self):
+        return max(self.x1 - self.x0, 0)
+
+    @property
+    def height(self):
+        return max(self.y1 - self.y0, 0)
+
+    @property
+    def is_empty(self):
+        return self.x0 >= self.x1 or self.y0 >= self.y1
+
+    def intersects(self, other):
+        """Whether the two boxes share area (touching edges do not count; an empty box shares
+        none)."""
+        o = other if isinstance(other, Rect) else Rect(other)
+        return (not self.is_empty and not o.is_empty and self.x0 < o.x1 and o.x0 < self.x1
+                and self.y0 < o.y1 and o.y0 < self.y1)
+
+    def __len__(self):
+        return 4
+
+    def __getitem__(self, i):
+        return (self.x0, self.y0, self.x1, self.y1)[i]
+
+    def __iter__(self):
+        return iter((self.x0, self.y0, self.x1, self.y1))
+
+    def __and__(self, other):
+        """The two boxes' intersection (empty when they do not overlap)."""
+        o = other if isinstance(other, Rect) else Rect(other)
+        return Rect(max(self.x0, o.x0), max(self.y0, o.y0), min(self.x1, o.x1),
+                    min(self.y1, o.y1))
+
+    def __eq__(self, other):
+        try:
+            return len(other) == 4 and tuple(self) == tuple(other)
+        except TypeError:
+            return NotImplemented
+
+    __hash__ = None
+
+    def __repr__(self):
+        return f"Rect({self.x0}, {self.y0}, {self.x1}, {self.y1})"
+
+
+class Quad(NamedTuple):
+    """Four corners (upper left, upper right, lower left, lower right) of a possibly rotated
+    box; ``rect`` is the smallest Rect holding them."""
+    ul: Point
+    ur: Point
+    ll: Point
+    lr: Point
+
+    @property
+    def rect(self):
+        xs, ys = [p.x for p in self], [p.y for p in self]
+        return Rect(min(xs), min(ys), max(xs), max(ys))
+
+
+class Annot(NamedTuple):
+    """A markup annotation: ``hidden`` when it paints no ink (/Hidden or /NoView), ``vertices``
+    its QuadPoints as ``(x, y)`` pairs (empty when it has none), ``rect`` its /Rect, ``info`` its
+    author, dates and id as MuPDF names them (``title``, ``creationDate``, ``modDate``, ``id``),
+    ``stroke`` its stroke color or None."""
+    hidden: bool
+    vertices: list
+    rect: Rect
+    info: dict
+    stroke: tuple | None
+
+
+def _plain(v):
+    """A drawing item's library value as Point, Rect or Quad; anything else as it is."""
+    if isinstance(v, pymupdf.Point):
+        return Point(v.x, v.y)
+    if isinstance(v, pymupdf.Quad):
+        return Quad(*(Point(p.x, p.y) for p in (v.ul, v.ur, v.ll, v.lr)))
+    if isinstance(v, pymupdf.Rect):
+        return Rect(v.x0, v.y0, v.x1, v.y1)
+    return v
+
+
+# One character pass at a time while PyMuPDF's process-wide quad-corrections switch is flipped.
+_QUAD_LOCK = threading.Lock()
+
+STRIKEOUT_FLAG = pymupdf.mupdf.FZ_STEXT_STRIKEOUT     # a span's char_flags bit (strikeout_dict)
+
+
+class Page:
+    """One page of an open document, read in MuPDF's shapes with plain values (see the module
+    docstring). Holds no state of its own, so wrapping a page again costs nothing but the
+    wrapper."""
+
+    __slots__ = ("_p",)
+
+    def __init__(self, lib_page):
+        self._p = lib_page
+
+    @property
+    def number(self):
+        return self._p.number
+
+    @property
+    def rect(self):
+        """The page's box as it displays (its rotation applied)."""
+        r = self._p.rect
+        return Rect(r.x0, r.y0, r.x1, r.y1)
+
+    def to_page_frame(self, x0, y0, x1, y1):
+        """An unrotated-space box (the frame text and drawings come in) as a Rect in the page's
+        displayed (rotated) frame, normalized."""
+        r = pymupdf.Rect(x0, y0, x1, y1) * self._p.rotation_matrix
+        r.normalize()
+        return Rect(r.x0, r.y0, r.x1, r.y1)
+
+    def words(self):
+        """``get_text("words")``: ``(x0, y0, x1, y1, text, block, line, word)`` per word."""
+        return self._p.get_text("words")
+
+    def rawdict(self):
+        """The page's rawdict (per-character boxes and origins) with PyMuPDF's quad corrections
+        on, whatever the caller's setting: importing pymupdf4llm turns them off for the whole
+        process, and every span then reports MuPDF's default ascender and descender whatever its
+        font. The caller's setting is restored after; calls here run one at a time, though other
+        threads' PyMuPDF calls still see the switch while it is flipped (PyMuPDF is not
+        thread-safe anyway)."""
+        with _QUAD_LOCK:
+            off = pymupdf.TOOLS.unset_quad_corrections()
+            if not off:
+                return self._p.get_text("rawdict", flags=pymupdf.TEXTFLAGS_WORDS)
+            pymupdf.TOOLS.unset_quad_corrections(False)
+            try:
+                return self._p.get_text("rawdict", flags=pymupdf.TEXTFLAGS_WORDS)
+            finally:
+                pymupdf.TOOLS.unset_quad_corrections(off)
+
+    def text_dict(self):
+        """``get_text("dict")`` (spans with their text and font), with the words pass's flags."""
+        return self._p.get_text("dict", flags=pymupdf.TEXTFLAGS_WORDS)
+
+    def strikeout_dict(self):
+        """``get_text("dict")`` with styles and vectors collected, so a span MuPDF judges struck
+        has STRIKEOUT_FLAG in its ``char_flags``."""
+        flags = pymupdf.TEXTFLAGS_DICT | pymupdf.TEXT_COLLECT_STYLES | pymupdf.TEXT_COLLECT_VECTORS
+        return self._p.get_text("dict", flags=flags)
+
+    def font_names(self):
+        """The base font name of each font the page uses."""
+        return [f[3] for f in self._p.get_fonts()]
+
+    def drawings(self):
+        """``get_drawings()``: one dict per path, its ``rect`` a Rect and its ``items`` tuples of
+        Point, Rect and Quad."""
+        out = []
+        for d in self._p.get_drawings():
+            d = dict(d)
+            if "rect" in d:
+                d["rect"] = _plain(d["rect"])
+            if "items" in d:
+                d["items"] = [tuple(_plain(v) for v in it) for it in d["items"]]
+            out.append(d)
+        return out
+
+    def has_drawings(self):
+        """Whether the page draws any path."""
+        return bool(self._p.get_drawings())
+
+    def image_boxes(self):
+        """The box of each image the page draws, in unrotated space."""
+        return [info["bbox"] for info in self._p.get_image_info()]
+
+    def pixmap_size(self, zoom):
+        """``(width, height)`` in pixels of the page rendered at `zoom` (pixels per point)."""
+        box = (self._p.rect * pymupdf.Matrix(zoom, zoom)).irect
+        return box.width, box.height
+
+    def render(self, dpi, gray):
+        """The page rendered at `dpi` as a uint8 numpy array: (H, W) gray, or (H, W, 3) RGB."""
+        import numpy as np
+        pix = self._p.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY if gray else pymupdf.csRGB)
+        a = np.frombuffer(pix.samples, dtype=np.uint8)
+        return a.reshape(pix.height, pix.width) if gray else a.reshape(pix.height, pix.width, 3)
+
+    def paint_log(self):
+        """``get_bboxlog()``: ``(kind, (x0, y0, x1, y1))`` per paint operation, in order."""
+        return self._p.get_bboxlog()
+
+    def text_trace(self):
+        """``get_texttrace()``: one dict per text span, numbered (``seqno``) as the paint log
+        counts."""
+        return self._p.get_texttrace()
+
+    def annotations(self, kind):
+        """The page's annotations of this subtype (``"StrikeOut"``) as :class:`Annot`; one whose
+        subtype cannot be read is left out."""
+        hide = pymupdf.PDF_ANNOT_IS_HIDDEN | pymupdf.PDF_ANNOT_IS_NO_VIEW
+        out = []
+        for a in self._p.annots():
+            try:
+                if a.type[1] != kind:
+                    continue
+            except (AttributeError, IndexError, TypeError):
+                continue
+            if a.flags & hide:
+                out.append(Annot(True, [], None, {}, None))
+                continue
+            r = a.rect
+            out.append(Annot(False, a.vertices or [], Rect(r.x0, r.y0, r.x1, r.y1),
+                             a.info or {}, (a.colors or {}).get("stroke")))
+        return out
+
+
+def page(obj):
+    """`obj` as a :class:`Page`: one already is; a library page (one a caller of the public API
+    passes) is wrapped."""
+    return obj if isinstance(obj, Page) else Page(obj)
+
+
+FileDataError = pymupdf.FileDataError     # the library's error for a file it cannot read
+# what reading a broken page tree raises (MuPDF's own errors, and PyMuPDF's for a bad index)
+TREE_ERRORS = (RuntimeError, ValueError, IndexError, pymupdf.mupdf.FzErrorBase)
+NOTE_ATTR = "_pdf_strikethrough_page_tree_note"   # set on a document by its first walk
+_WALK_PAST, _WALK_MOST = 1000, 10_000     # kids tree_pages reads past MuPDF's count, and in all
+
+
+def _ref(text):
+    """The object number an indirect reference's text (``"12 0 R"``) names, or None."""
+    m = re.fullmatch(r"\s*(\d+)\s+\d+\s+R\s*", text)
+    return int(m.group(1)) if m else None
+
+
+class Doc:
+    """An open document (``lib`` is the library's own). Pages come out as :class:`Page`; the
+    rest is what the package reads of a document: its page count, kind, encryption, whether the
+    library repaired it, and its page tree's claims."""
+
+    __slots__ = ("lib",)
+
+    def __init__(self, lib_doc):
+        self.lib = lib_doc
+
+    @property
+    def page_count(self):
+        return self.lib.page_count
+
+    def __getitem__(self, pno):
+        return Page(self.lib[pno])
+
+    def load_page(self, pno):
+        return Page(self.lib.load_page(pno))
+
+    def close(self):
+        self.lib.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    @property
+    def is_closed(self):
+        return getattr(self.lib, "is_closed", False)
+
+    @property
+    def name(self):
+        return getattr(self.lib, "name", None)
+
+    @property
+    def is_pdf(self):
+        return self.lib.is_pdf
+
+    @property
+    def format(self):
+        """The format the library read the file as ("PDF 1.7", "PNG", ...), or None."""
+        return (self.lib.metadata or {}).get("format")
+
+    @property
+    def is_encrypted(self):
+        """Whether the document still needs a password (False once authenticated)."""
+        return getattr(self.lib, "is_encrypted", False)
+
+    @property
+    def is_repaired(self):
+        """Whether MuPDF rebuilt the file's cross-reference table to read it."""
+        return getattr(self.lib, "is_repaired", False)
+
+    @property
+    def note(self):
+        """What the package's first page-tree walk kept on the document, or None."""
+        return getattr(self.lib, NOTE_ATTR, None)
+
+    @note.setter
+    def note(self, value):
+        setattr(self.lib, NOTE_ATTR, value)
+
+    def claimed_pages(self):
+        """The page count a PDF's page tree claims (the root /Count, read through a reference to
+        an object holding it), or None."""
+        doc = self.lib
+        if not doc.is_pdf:
+            return None
+        try:
+            kind, value = doc.xref_get_key(-1, "Root/Pages/Count")
+            if kind == "xref" and _ref(value) is not None:
+                value = doc.xref_object(_ref(value)).strip()
+                kind = "int" if re.fullmatch(r"-?\d+", value) else kind
+        except pymupdf.mupdf.FzErrorSystem:     # MuPDF ran out of memory: not the file's fault
+            raise
+        except TREE_ERRORS:
+            return None
+        return int(value) if kind == "int" else None
+
+    def page_map_loaded(self):
+        """Whether MuPDF built its page map when it loaded the first page. It builds it by reading
+        the whole page tree, every node a /Pages and every page a /Page, and counts the pages it
+        found, so the tree then holds no page MuPDF does not read. Anything else (a node or page of
+        another /Type, a kid that names no object, more pages than the root's /Count) makes it
+        look each page up along the tree's /Count entries instead. Read from MuPDF's document
+        struct: False when this PyMuPDF does not show it."""
+        try:
+            return pymupdf._as_pdf_document(self.lib).m_internal.fwd_page_map is not None
+        except Exception:            # noqa: BLE001  a PyMuPDF without the field: walk
+            return False
+
+    def tree_pages(self, found):
+        """Walk a page tree MuPDF did not map (:meth:`page_map_loaded`), from the root /Pages
+        along each node's /Kids, for what MuPDF, reading `found` pages, misses. A kid whose /Type
+        is /Pages, or that has /Kids and is not a /Page, is a node; any other kid is a page, one
+        that names no object too (MuPDF reads it as a blank page). MuPDF reads a node of another
+        /Type, or an untyped one with a /MediaBox, as one blank page instead, so the walk counts
+        its pages as a lower bound.
+
+        Returns ``(lost, exact, blank, named)``: the pages the walk reaches at index `found` or
+        past, which MuPDF does not read, and whether that count is exact (not when the walk
+        stopped early or met such a node); the indices below `found` of kids that name no object,
+        and whether MuPDF reads the first ten of them at those indices. None for a tree MuPDF
+        mapped, or one the walk does not compare: an object reached twice (MuPDF reads a page
+        listed twice twice), a /Kids that is not a list of references, a root that is not a node,
+        or an entry it cannot read.
+
+        It reads the kids one at a time through MuPDF's array calls and stops after _WALK_PAST
+        kids past `found`, or _WALK_MOST in all, so a long /Kids or a deep tree costs no more.
+        MuPDF stops reading a tree it cannot map at the first entry it cannot take, then reads
+        only the path to each page it looks up, so the walk reads objects MuPDF has not and can
+        set off a repair: the package's ``_settle_page_count`` checks the page count after it."""
+        if not self.lib.is_pdf or self.page_map_loaded():
+            return None
+        mu = pymupdf.mupdf
+        errors = (AttributeError, TypeError, *TREE_ERRORS)     # also a PyMuPDF whose calls differ
+        try:
+            TYPE, KIDS, PAGE, PAGES, BOX = (mu.PdfObj(getattr(mu, f"PDF_ENUM_NAME_{n}"))
+                                            for n in ("Type", "Kids", "Page", "Pages", "MediaBox"))
+            pdf = pymupdf._as_pdf_document(self.lib)
+            root = mu.pdf_dict_getp(mu.pdf_trailer(pdf), "Root/Pages")
+            if not mu.pdf_is_indirect(root) or mu.pdf_name_eq(mu.pdf_dict_get(root, TYPE), PAGE):
+                return None
+            kids = mu.pdf_dict_get(root, KIDS)
+            if not mu.pdf_is_array(kids):
+                return None
+            size, seen = mu.pdf_xref_len(pdf), {mu.pdf_to_num(root)}
+            budget = min(found + _WALK_PAST, _WALK_MOST)
+            stack, pages, lost, exact, blank = [[kids, 0, mu.pdf_array_len(kids)]], 0, 0, True, []
+            while stack:
+                frame = stack[-1]
+                if frame[1] == frame[2]:
+                    stack.pop()
+                    continue
+                kid = mu.pdf_array_get(frame[0], frame[1])
+                frame[1] += 1
+                x = mu.pdf_to_num(kid)
+                if not mu.pdf_is_indirect(kid) or x in seen:
+                    return None
+                if len(seen) > budget:
+                    exact = False
+                    break
+                seen.add(x)
+                typ = mu.pdf_dict_get(kid, TYPE) if 0 < x < size else None
+                if typ is None or (not mu.pdf_name_eq(typ, PAGE)
+                                   and mu.pdf_is_null(mu.pdf_resolve_indirect(kid))):
+                    if pages < found:               # no such object: read as a blank page
+                        blank.append((pages, x))
+                    pages += 1
+                    continue
+                node = not mu.pdf_name_eq(typ, PAGE)
+                sub = mu.pdf_dict_get(kid, KIDS) if node else None
+                if not node or (not mu.pdf_name_eq(typ, PAGES) and mu.pdf_is_null(sub)):
+                    lost += pages >= found
+                    pages += 1
+                    continue
+                if not mu.pdf_is_array(sub):
+                    return None
+                if not mu.pdf_name_eq(typ, PAGES) and not (
+                        mu.pdf_is_null(typ) and mu.pdf_is_null(mu.pdf_dict_get(kid, BOX))):
+                    exact = False                   # MuPDF reads this node as one blank page
+                stack.append([sub, 0, mu.pdf_array_len(sub)])
+        except errors:
+            return None
+        try:
+            named = bool(blank) and all(mu.pdf_to_num(mu.pdf_lookup_page_obj(pdf, i)) == x
+                                        for i, x in blank[:10])
+        except errors:
+            named = False
+        return lost, exact, [i for i, _ in blank], named
+
+
+def doc(obj):
+    """`obj` as a :class:`Doc`: one already is; a library document (one a caller of the public
+    API passes) is wrapped."""
+    return obj if isinstance(obj, Doc) else Doc(obj)
+
+
+def open_source(source):
+    """A PDF from bytes, an open binary file or a path, as a :class:`Doc`. The library's
+    FileDataError when it cannot open it; it can also read a non-PDF (see ``Doc.is_pdf``)."""
+    if isinstance(source, (bytes, bytearray)):
+        return Doc(pymupdf.open(stream=bytes(source), filetype="pdf"))
+    if hasattr(source, "read"):                 # io.BytesIO, open(path, "rb")
+        return Doc(pymupdf.open(stream=source.read(), filetype="pdf"))
+    return Doc(pymupdf.open(source))
+
+
+def open_any(source):
+    """A path, or bytes read as a PDF, opened as any format MuPDF reads (the CLI's way), as a
+    :class:`Doc`. The caller closes it."""
+    if isinstance(source, (bytes, bytearray)):
+        return Doc(pymupdf.open(stream=bytes(source), filetype="pdf"))
+    return Doc(pymupdf.open(source))
+
+
+def small_glyph_heights():
+    """Whether PyMuPDF makes each glyph box exactly 1 em tall (its process-wide setting)."""
+    return pymupdf.TOOLS.set_small_glyph_heights()
+
+
+def library_version():
+    """(major, minor, patch) of the installed PyMuPDF binding, or None if it cannot be parsed. A
+    missing patch reads as 0 (PyMuPDF 2.0 reports "2.0"); anything after the third number is
+    ignored."""
+    raw = getattr(pymupdf, "VersionBind", None) or getattr(pymupdf, "__version__", "")
+    m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", str(raw))
+    return tuple(int(g or 0) for g in m.groups()) if m else None
+
+
+# One pymupdf4llm call at a time: _stdout_to_stderr() switches process-wide streams, and two calls
+# that overlapped would each restore what the other switched in, leaving stdout on stderr for good.
+# PyMuPDF is not thread-safe either, so this costs no real parallelism.
+_MARKDOWN_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _stdout_to_stderr():
+    """Send what pymupdf4llm prints to stderr instead of stdout while it runs. On PyMuPDF 2.0 its
+    layout parser ends every call with a "=== Document parser messages ===" banner ("RapidOCR is
+    missing" without RapidOCR, "Using RapidOCR" with it), written with print() and
+    pymupdf.message(), and older releases print a hint on their first call; a library call must not
+    write to its caller's stdout. pymupdf.message() writes to the stream PyMuPDF captured at import,
+    so redirecting sys.stdout alone misses it; that stream is switched only while it is still the
+    default, so a caller who routed PyMuPDF's messages elsewhere keeps that, and only to a stderr
+    with the flush() set_messages() asserts on. Both switches are process-wide while they last:
+    callers hold _MARKDOWN_LOCK."""
+    prev = getattr(pymupdf, "_g_out_message", None)     # PyMuPDF has no public getter
+    swap = (prev is not None and hasattr(sys.stderr, "flush")
+            and (prev is sys.stdout or prev is sys.__stdout__))
+    if swap:
+        pymupdf.set_messages(stream=sys.stderr)
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            yield
+    finally:
+        if swap:
+            pymupdf.set_messages(stream=prev)
+
+
+def markdown(doc):
+    """pymupdf4llm's markdown for the whole document (struck spans as ~~text~~). Requires the
+    ``[markdown]`` extra; anything pymupdf4llm prints goes to stderr, and calls from several
+    threads run one at a time."""
+    with _MARKDOWN_LOCK, _stdout_to_stderr():
+        try:
+            import pymupdf4llm
+        except ImportError as e:
+            raise ImportError(
+                "native_markdown/clean_markdown require the [markdown] extra: "
+                'pip install "pdf-strikethrough-detect[markdown]"') from e
+        return pymupdf4llm.to_markdown(doc, show_progress=False)

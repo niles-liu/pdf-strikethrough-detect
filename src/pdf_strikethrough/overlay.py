@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import os
 
-import pymupdf
 from PIL import Image, ImageDraw
 
 from . import detect
@@ -24,8 +23,8 @@ _IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
 
 
 def _page_image(page, dpi):
-    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB)
-    return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    rgb = detect._render_rgb(page, dpi)
+    return Image.frombytes("RGB", (rgb.shape[1], rgb.shape[0]), rgb.tobytes())
 
 
 def render_overlay(source, result=None, *, dpi=150, pages=None,
