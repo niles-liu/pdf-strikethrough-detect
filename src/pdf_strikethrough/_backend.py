@@ -9,12 +9,20 @@ library page wraps it with :func:`page`.
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import sys
 import threading
 from typing import NamedTuple
 
 import pymupdf
+
+# Which library reads the text side (words, rawdict, dict, font names): "mupdf", or "pdfium"
+# for the pypdfium2 text layer in _textlayer.py while the two are compared. The text trace and
+# everything else stay MuPDF's.
+TEXT_LIBRARY = "mupdf"
+_PDFIUM_ATTR = "_pdf_strikethrough_pdfium"     # the PDFium document kept on a MuPDF document
+_LAYER_ATTR = "_pdf_strikethrough_text"        # the text layer kept on a MuPDF page
 
 
 class Point(NamedTuple):
@@ -150,8 +158,38 @@ class Page:
         r.normalize()
         return Rect(r.x0, r.y0, r.x1, r.y1)
 
+    def _layer(self):
+        """This page's PDFium text layer, read once per page object: the PDFium document is
+        opened once per MuPDF document, from its file, or from MuPDF's own copy of it (its bytes,
+        or a PDF made from another format) when it has no file, was changed in memory or was
+        repaired on opening, so both read the same pages."""
+        layer = getattr(self._p, _LAYER_ATTR, None)
+        if layer is None:
+            from . import _textlayer
+            lib = self._p.parent
+            held = getattr(lib, _PDFIUM_ATTR, None)
+            if held is None:
+                name = getattr(lib, "name", "") or ""
+                if not lib.is_pdf:
+                    source = lib.convert_to_pdf()
+                elif name and os.path.isfile(name) and not (lib.is_dirty or lib.is_repaired):
+                    source = name
+                else:
+                    source = lib.tobytes()
+                held = (_textlayer.open_document(source), {})
+                setattr(lib, _PDFIUM_ATTR, held)
+            pdoc, pages = held
+            pno = self._p.number
+            if pno not in pages:
+                pages[pno] = pdoc[pno]
+            layer = _textlayer.TextLayer(pages[pno])
+            setattr(self._p, _LAYER_ATTR, layer)
+        return layer
+
     def words(self):
         """``get_text("words")``: ``(x0, y0, x1, y1, text, block, line, word)`` per word."""
+        if TEXT_LIBRARY == "pdfium":
+            return self._layer().words()
         return self._p.get_text("words")
 
     def rawdict(self):
@@ -161,6 +199,8 @@ class Page:
         font. The caller's setting is restored after; calls here run one at a time, though other
         threads' PyMuPDF calls still see the switch while it is flipped (PyMuPDF is not
         thread-safe anyway)."""
+        if TEXT_LIBRARY == "pdfium":
+            return self._layer().rawdict()
         with _QUAD_LOCK:
             off = pymupdf.TOOLS.unset_quad_corrections()
             if not off:
@@ -173,6 +213,8 @@ class Page:
 
     def text_dict(self):
         """``get_text("dict")`` (spans with their text and font), with the words pass's flags."""
+        if TEXT_LIBRARY == "pdfium":
+            return self._layer().text_dict()
         return self._p.get_text("dict", flags=pymupdf.TEXTFLAGS_WORDS)
 
     def strikeout_dict(self):
@@ -183,6 +225,8 @@ class Page:
 
     def font_names(self):
         """The base font name of each font the page uses."""
+        if TEXT_LIBRARY == "pdfium":
+            return self._layer().font_names()
         return [f[3] for f in self._p.get_fonts()]
 
     def drawings(self):
@@ -466,7 +510,10 @@ def open_any(source):
 
 
 def small_glyph_heights():
-    """Whether PyMuPDF makes each glyph box exactly 1 em tall (its process-wide setting)."""
+    """Whether PyMuPDF makes each glyph box exactly 1 em tall (its process-wide setting); the
+    PDFium text layer ignores this setting."""
+    if TEXT_LIBRARY == "pdfium":
+        return False
     return pymupdf.TOOLS.set_small_glyph_heights()
 
 
