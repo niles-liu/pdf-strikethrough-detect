@@ -12,9 +12,8 @@ All notable changes to this project are documented here. The format follows
 - The `markdown` extra on Python 3.10 no longer accepts pymupdf4llm 1.27.x or 1.28.0: each pins a
   pymupdf_layout release licensed Polyform Noncommercial, not AGPL. Fresh installs already took
   1.28.2, which is unaffected.
-- Internals: every call to the PDF library now goes through one module, `_backend.py`, the first
-  step toward dropping PyMuPDF. Detection output, the public API and the errors raised are
-  unchanged.
+- Internals: every PyMuPDF call now goes through one module, `_backend.py`, so the PDF library can
+  be replaced in one place. Detection output, the public API and the errors raised are unchanged.
 
 ## [0.14.2] - 2026-11-07
 
