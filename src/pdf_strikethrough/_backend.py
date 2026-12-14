@@ -21,12 +21,14 @@ import pymupdf
 # for the pypdfium2 text layer in _textlayer.py while the two are compared.
 TEXT_LIBRARY = "mupdf"
 # Which library reads what the page paints (drawings, the paint log, the text trace, image
-# boxes): "mupdf", or "pdfium" for _graphics.py (its text trace comes from the PDFium text layer,
-# whichever library reads the text).
+# boxes), its geometry (rect, to_page_frame) and its annotations: "mupdf", or "pdfium" for
+# _graphics.py and _annots.py (pypdf; the text trace comes from the PDFium text layer, whichever
+# library reads the text).
 GRAPHICS_LIBRARY = "mupdf"
 _PDFIUM_ATTR = "_pdf_strikethrough_pdfium"     # the PDFium document kept on a MuPDF document
 _LAYER_ATTR = "_pdf_strikethrough_text"        # the text layer kept on a MuPDF page
 _GRAPHICS_ATTR = "_pdf_strikethrough_graphics"  # the PDFium graphics kept on a MuPDF page
+_FRAME_ATTR = "_pdf_strikethrough_frame"        # the PDFium page frame kept on a MuPDF page
 
 
 class Point(NamedTuple):
@@ -133,14 +135,16 @@ class _Pdfium:
     """The PDFium side of one MuPDF document: its PDFium document (``doc``), the pages loaded
     from it (``pages``) and those as MuPDF paints them (``painted``), all by page number, the
     document holding the copies of pages with annotations flattened in (``copies``, made on
-    first need), and whether ``doc`` is a copy with hidden optional content marked
-    (``hidden``: :func:`_optional_content.visible_copy`)."""
+    first need), whether ``doc`` is a copy with hidden optional content marked (``hidden``:
+    :func:`_optional_content.visible_copy`), pypdf's reader of the original (``reader``, None
+    when pypdf cannot read it) and its optional content's states (``states``, None without
+    any)."""
 
-    __slots__ = ("doc", "pages", "painted", "copies", "hidden")
+    __slots__ = ("doc", "pages", "painted", "copies", "hidden", "reader", "states")
 
-    def __init__(self, doc, hidden=False):
+    def __init__(self, doc, hidden=False, reader=None, states=None):
         self.doc, self.pages, self.painted, self.copies = doc, {}, {}, None
-        self.hidden = hidden
+        self.hidden, self.reader, self.states = hidden, reader, states
 
 
 # One character pass at a time while PyMuPDF's process-wide quad-corrections switch is flipped.
@@ -166,12 +170,27 @@ class Page:
     @property
     def rect(self):
         """The page's box as it displays (its rotation applied)."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            from . import _graphics
+            return Rect(*_graphics.page_rect(self._frame()))
         r = self._p.rect
         return Rect(r.x0, r.y0, r.x1, r.y1)
+
+    def _frame(self):
+        """:func:`_graphics.frame` of this page, read once per page object."""
+        fr = getattr(self._p, _FRAME_ATTR, None)
+        if fr is None:
+            from . import _graphics
+            fr = _graphics.frame(self._pdfium_page())
+            setattr(self._p, _FRAME_ATTR, fr)
+        return fr
 
     def to_page_frame(self, x0, y0, x1, y1):
         """An unrotated-space box (the frame text and drawings come in) as a Rect in the page's
         displayed (rotated) frame, normalized."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            from . import _graphics
+            return Rect(*_graphics.to_frame(self._frame(), x0, y0, x1, y1))
         r = pymupdf.Rect(x0, y0, x1, y1) * self._p.rotation_matrix
         r.normalize()
         return Rect(r.x0, r.y0, r.x1, r.y1)
@@ -193,9 +212,11 @@ class Page:
                 source = name
             else:
                 source = lib.tobytes()
-            copy = _optional_content.visible_copy(source)
+            reader = _optional_content.open_reader(source)
+            copy = None if reader is None else _optional_content.visible_copy(reader)
             held = _Pdfium(_textlayer.open_document(source if copy is None else copy),
-                           hidden=copy is not None)
+                           hidden=copy is not None, reader=reader,
+                           states=None if reader is None else _optional_content.states(reader))
             setattr(lib, _PDFIUM_ATTR, held)
         return held
 
@@ -343,6 +364,15 @@ class Page:
     def annotations(self, kind):
         """The page's annotations of this subtype (``"StrikeOut"``) as :class:`Annot`; one whose
         subtype cannot be read is left out."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            from . import _annots, _textlayer
+            held = self._pdfium()
+            if held.reader is None:
+                return []
+            page = self._pdfium_page()
+            box, turns = _textlayer.page_box(page), self._frame()[2]
+            return [Annot(h, v, None if r is None else Rect(*r), i, c) for h, v, r, i, c
+                    in _annots.read(held.reader, self._p.number, box, turns, kind, held.states)]
         hide = pymupdf.PDF_ANNOT_IS_HIDDEN | pymupdf.PDF_ANNOT_IS_NO_VIEW
         out = []
         for a in self._p.annots():

@@ -264,16 +264,32 @@ def _inherited(page, key):
     return None
 
 
-def visible_copy(source):
-    """A copy of the PDF `source` (a path or bytes) for PDFium to read with its hidden optional
-    content marked or taken out (see the module docstring), as bytes; None when nothing in it is
-    hidden or pypdf cannot read it."""
+def open_reader(source):
+    """A pypdf reader of the PDF `source` (a path or bytes), or None when pypdf cannot read it."""
     try:
-        stream = source if isinstance(source, str) else io.BytesIO(source)
-        reader = PdfReader(stream)
+        return PdfReader(source if isinstance(source, str) else io.BytesIO(source))
+    except Exception:       # noqa: BLE001  (pypdf's errors are many; any means "unreadable")
+        return None
+
+
+def states(reader):
+    """The default configuration's group states (with :meth:`_States.visible`) of the document
+    pypdf's `reader` reads, or None when it has no optional content (or cannot be read)."""
+    try:
         ocp = _get(reader.root_object, "/OCProperties")
-        if not isinstance(ocp, dict):
-            return None
+        return _States(ocp) if isinstance(ocp, dict) else None
+    except Exception:       # noqa: BLE001
+        return None
+
+
+def visible_copy(source):
+    """A copy of the PDF `source` (a path, bytes, or a pypdf reader of it) for PDFium to read
+    with its hidden optional content marked or taken out (see the module docstring), as bytes;
+    None when nothing in it is hidden or pypdf cannot read it."""
+    reader = source if isinstance(source, PdfReader) else open_reader(source)
+    if reader is None or states(reader) is None:
+        return None
+    try:
         writer = PdfWriter(reader, incremental=True)
         marker = _Marker(writer, _States(_get(writer.root_object, "/OCProperties")))
         if not marker.changed:

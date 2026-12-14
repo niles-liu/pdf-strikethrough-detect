@@ -131,6 +131,37 @@ def _without_repeats(ops):
     return out
 
 
+def frame(page):
+    """``(width, height, quarter turns)`` of a PDFium page as MuPDF measures it: its box
+    (:func:`page_box`) in single precision, and its /Rotate as PDFium reads it (0 to 3). A
+    /Rotate that is not a multiple of 90 (which the PDF spec does not allow) is truncated to one;
+    MuPDF disagrees with itself there (its box rounds, its rotation reads 0)."""
+    L, B, Rr, T = page_box(page)
+    return _f32(Rr - L), _f32(T - B), R.FPDFPage_GetRotation(page.raw)
+
+
+def page_rect(fr):
+    """The page's displayed box ``(0, 0, w, h)`` for its :func:`frame`, rotation applied."""
+    w, h, turns = fr
+    return (0.0, 0.0, w, h) if turns % 2 == 0 else (0.0, 0.0, h, w)
+
+
+def to_frame(fr, x0, y0, x1, y1):
+    """An unrotated-space box as a box in the page's displayed (rotated) frame, normalized, with
+    MuPDF's arithmetic: single precision, rounded after each operation. (When the page's height or
+    width falls exactly halfway between two single-precision values, MuPDF's rotation can use the
+    other neighbour: the last bit can differ on a rotated page.)"""
+    w, h, turns = fr
+    x0, y0, x1, y1 = _f32(x0), _f32(y0), _f32(x1), _f32(y1)
+    if turns == 1:
+        x0, y0, x1, y1 = _f32(h - y1), x0, _f32(h - y0), x1
+    elif turns == 2:
+        x0, y0, x1, y1 = _f32(w - x1), _f32(h - y1), _f32(w - x0), _f32(h - y0)
+    elif turns == 3:
+        x0, y0, x1, y1 = y0, _f32(w - x1), y1, _f32(w - x0)
+    return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+
+
 class PageGraphics:
     """What one PDFium page (a ``pypdfium2.PdfPage``) paints, read once: ``drawings`` (dicts in
     ``get_drawings``' shape), ``log`` (``(kind, box)`` per painted operation), ``images`` (boxes)
