@@ -113,8 +113,8 @@ def to_gray_u8(image):
                 al = np.clip(a[r0:r0 + 256, :, -1:].astype(np.float64) * ka, 0.0, 1.0)
                 c = c * al + 255.0 * (1.0 - al)
             if c.shape[2] == 3:
-                # sRGB -> linear -> Rec.709 luminance -> sRGB, as PyMuPDF's csGRAY does on the PDF
-                # path (a channel mean puts a yellow highlighter at 170, csGRAY at 248)
+                # sRGB -> linear -> Rec.709 luminance -> sRGB, close to the PDF path's gray (a
+                # channel mean puts a yellow highlighter at 170, this at 247, the PDF path at 248)
                 c = c / 255.0
                 lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
                 y = lin @ np.array([0.2126, 0.7152, 0.0722])

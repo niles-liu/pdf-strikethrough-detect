@@ -11,7 +11,8 @@ package ships and serves via onnxruntime (no PyTorch at runtime):
 The graph goes to a temporary file and replaces the existing model only once ONNX Runtime scores it
 like the checkpoint, so a failed export leaves the previous model and its meta as they were.
 
-Run (requires torch, the package's [torch] extra, and onnx, which torch's ONNX exporter imports;
+Run (requires torch, installed as CONTRIBUTING.md shows, and onnx, which torch's ONNX exporter
+imports;
 onnxruntime is a base dependency):
     python tools/export_model.py --ckpt /path/to/strike_verdict_cnn.pt
 

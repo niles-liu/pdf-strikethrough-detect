@@ -1,9 +1,8 @@
 """A page's text read with PDFium (pypdfium2), in PyMuPDF's shapes: words, the rawdict and the
 dict, as :class:`_backend.Page` hands them on.
 
-Every rule here was measured on PyMuPDF's output (MuPDF, the C library under it, with PyMuPDF's
-own corrections) with synthetic pages, and checked on the public corpus: that output is the
-specification, their code is not. Coordinates are MuPDF's unrotated page space: the page's
+Every rule here was measured on PyMuPDF's output with synthetic pages, and checked on the
+benchmark corpus: that output is the specification, MuPDF's and PyMuPDF's code is not. Coordinates are MuPDF's unrotated page space: the page's
 /Rotate is cleared in memory while PDFium builds its text page, and a point ``(x, y)`` of PDF
 space is ``(x - crop.left, crop.top - y)``, the crop box as :func:`page_box` reads it.
 
@@ -27,8 +26,8 @@ XObjects in place) orders them, its characters keeping PDFium's order within it.
   text) reads as '-'. PDFium reads a ToUnicode soft hyphen (U+00AD) as '-' too, where MuPDF keeps
   it: a known difference.
 - Box: the em box, ``[0, advance] x [descender, ascender]`` times the font size, through the
-  character's matrix at its origin, then its bounds. When ascender - descender is under 1 (a
-  correction of PyMuPDF's), the box is exactly 1 em of the span size tall: both are scaled by
+  character's matrix at its origin, then its bounds. When ascender - descender is under 1, the
+  box is exactly 1 em of the span size tall: both are scaled by
   ``1 / (ascender - descender)``, and the box stands straight across the line (on the side the
   matrix's vertical points to) rather than through the matrix. The advance is the glyph width of
   the font's own /Widths (character spacing not included).
@@ -69,7 +68,6 @@ import re
 import struct
 import unicodedata
 
-import pypdfium2 as pdfium
 import pypdfium2.raw as R
 
 SPACE_GAP = 0.15        # ems along the line past the previous pen end: from here, a word break
@@ -96,7 +94,8 @@ def _f32(v):
 
 
 # MuPDF's ascender and descender for the standard 14 fonts it substitutes for an unembedded font
-# with no descriptor (measured; its own font files' values, rounded to 3 decimals).
+# with no descriptor, as PyMuPDF reports them (measured: these 3-decimal values in single
+# precision).
 BASE14 = {name: (_f32(a), _f32(d)) for name, (a, d) in {
     "Helvetica": (1.075, -0.299), "Helvetica-Bold": (1.07, -0.307),
     "Helvetica-Oblique": (1.07, -0.284), "Helvetica-BoldOblique": (1.073, -0.309),
@@ -230,7 +229,7 @@ def _units(tp, n):
     code is U+0000 or PDFium's U+0002 mark for a hyphen joined across a line break (each U+FFFE is
     read again on its own). Measured on synthetic pages (every code point of the Basic
     Multilingual Plane, every surrogate in a pair and lone, a sample of the other planes, glyph
-    codes with no ToUnicode entry) and on the public corpus: no other code differs."""
+    codes with no ToUnicode entry) and on the benchmark corpus: no other code differs."""
     buf = (ctypes.c_ushort * (n + 1))()
     if R.FPDFText_GetText(tp, 0, n, buf) != n + 1:
         return [R.FPDFText_GetUnicode(tp, k) for k in range(n)]
@@ -756,6 +755,3 @@ class TextLayer:
         return [f.base_name for f in self.fonts.values() if f is not None]
 
 
-def open_document(source):
-    """A ``pypdfium2.PdfDocument`` for a path or PDF bytes."""
-    return pdfium.PdfDocument(source)

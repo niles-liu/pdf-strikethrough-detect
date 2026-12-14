@@ -69,8 +69,8 @@ def test_render_places_the_page_as_mupdf_does(pdfium, box, rotate, size, ink):
 
 
 def test_gray_rule():
-    # sRGB-encoded D50 luminance of the linear color, rounded (MuPDF: within one level, its
-    # color management's tables: 129, 220, 69, 97 for the fills of these colors)
+    # sRGB-encoded D50 luminance of the linear color, rounded (MuPDF: within one level, through
+    # its color profiles: 129, 220, 69, 97 for the fills of these colors)
     rgb = np.array([[[255, 0, 0], [0, 255, 0], [0, 0, 255], [51, 102, 153]]], np.uint8)
     assert _graphics._gray(rgb).tolist() == [[130, 220, 70, 98]]
 
@@ -92,7 +92,7 @@ def test_an_image_drawn_pixel_for_pixel_renders_as_mupdf_does(pdfium):
     data = pdf.build(["q 60 0 0 40 0 752 cm /Im0 Do Q"], xobjects=f"/Im0 {img} 0 R")
     page = pdfium(data)
     # MuPDF draws the image's pixels as they are, on white; in gray, the gray half as it is and
-    # the rest within one level of `_gray` (its color management's tables)
+    # the rest within one level of `_gray` (MuPDF converts through color profiles)
     want = np.full((792, 612, 3), 255, np.uint8)
     want[:40, :60] = px
     assert (page.render(72, False) == want).all()
@@ -139,8 +139,8 @@ def test_an_image_a_hair_off_whole_pixels_is_copied(pdfium, rotate, cm):
 @pytest.mark.parametrize("edge", ["left", "right", "top", "bottom"])
 def test_how_far_off_a_pixel_an_image_is_still_copied(pdfium, edge, past, copied):
     # 30 x 40 image meant for pixels (100, 100) to (130, 140) at 200 dpi on a 288 pt page, one edge
-    # moved `past` px outward. Every edge alike; MuPDF's choice here follows its own
-    # single-precision arithmetic (on these pages it copies only two of the cases copied here)
+    # moved `past` px outward. Every edge alike; MuPDF copies only two of the cases
+    # copied here
     px = _NOISE[:40]
     x0, x1, y0, y1 = 100.0, 130.0, 100.0, 140.0
     if edge == "left":

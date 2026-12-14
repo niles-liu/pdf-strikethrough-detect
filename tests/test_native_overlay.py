@@ -177,7 +177,7 @@ def test_both_keeps_an_annotation_span_the_overlaid_run_misses(monkeypatch, anno
 
 
 def test_overlay_set_in_a_second_font():
-    """Base letters in Helvetica, each overlay in a second font centred on its letter with no
+    """Base letters in Helvetica, each overlay in a second font centered on its letter with no
     advance: the layout a generator's text takes when the body font lacks U+0336. A reader may split
     such a word at each overlay, so only the struck text and the clean text are pinned."""
     doc = Doc()
@@ -211,7 +211,7 @@ def test_supplied_words_need_no_glyph_or_size_floor():
     page.insert_text((72, 200), "anything", fontsize=FS)
     words = [(72, 190, 90, 203, f"keep{S}s", 0, 0, 0), (100, 190, 102, 203, f"i{S}", 0, 0, 1),
              (110, 190, 130, 203, f"{S}{S}", 0, 0, 2), (140, 190, 160, 203, "live", 0, 0, 3)]
-    recs = native.native_page_strikes(ours(page), 0, _words=words)
+    recs = native.native_page_strikes(ours(page), 0, _page_words=words)
     assert [(r["text"], r["chars"], r["partial"]) for r in recs] == [("keeps", "p", True),
                                                                      ("i", "i", False)]
 

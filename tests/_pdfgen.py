@@ -66,7 +66,7 @@ def _vera():
     return str(Path(reportlab.__file__).parent / "fonts" / "Vera.ttf")
 
 
-VERA = _vera()      # Bitstream Vera Sans, shipped with reportlab under a permissive licence
+VERA = _vera()      # Bitstream Vera Sans, shipped with reportlab under a permissive license
 
 
 def _n(v):
@@ -368,7 +368,7 @@ class Page:
 
     def insert_image(self, rect, pixmap=None, stream=None, keep_proportion=True):
         """An image (a :class:`Pixmap`, a PIL image, or encoded bytes: `stream`) in `rect`,
-        scaled to fit and centred when `keep_proportion`."""
+        scaled to fit and centered when `keep_proportion`."""
         if stream is not None:
             img = Image.open(io.BytesIO(stream))
             img.load()

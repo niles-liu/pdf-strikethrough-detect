@@ -8,6 +8,7 @@ import pathlib
 import pytest
 
 import pdf_strikethrough as st
+from pdf_strikethrough import _backend
 
 DATA = pathlib.Path(__file__).parent / "data"
 
@@ -23,5 +24,5 @@ def test_an_owner_locked_pdf_reads_as_it_shows(cipher):
 @pytest.mark.parametrize("cipher", ["rc4-128", "aes-128", "aes-256"])
 def test_an_owner_locked_pdf_is_not_a_repaired_one(cipher):
     with st.open_pdf(DATA / f"owner-locked-{cipher}.pdf") as doc:
-        assert len(doc) == 1
+        assert len(doc) == 1 and not _backend.doc(doc).is_repaired
         assert [r["text"] for r in st.native_page_strikes(doc[0], 0)] == ["struck"]

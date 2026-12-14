@@ -53,15 +53,16 @@ fractions of the rendered page. Every record key is a `TypedDict` in `pdf_strike
 redline PDFs (federal and California regulatory redlines and a municipal code, 55.7k struck words),
 99.8% of vector detections were confirmed by that flag (99.6 to 100% per document;
 [the script, at v0.14.2](https://github.com/niles-liu/pdf-strikethrough-detect/blob/v0.14.2/benchmarks/confirmation_rate.py)).
-0.15.0 no longer reads the flag.
+0.15.0 no longer reads the flag. On these PDFs, 57 of its `vector` records (0.10%) differ from
+0.14.2's in text or presence; see the CHANGELOG.
 
 **Garbled text layers.** Some PDFs map glyphs to the wrong characters: Word's Cambria Math
 equations read `·(0.955) −` as `⋅ሺ0.955ሻെ`. `detect_pdf` lists such words in
 `res["garbled_words"]`, marks a struck one `garbled: True`, notes each page in `res["warnings"]`
 and issues one `GarbledTextWarning`. `on_garbled="drop"` (CLI `--on-garbled drop`) leaves them out
-of the text. Not caught: a broken map that gives Latin, Greek or Cyrillic letters or U+FFFD, or
-one that gives only letters of a single script in a non-math font, since that reads like real
-text.
+of the text. Not caught: a broken map that gives Latin, Greek or Cyrillic letters, U+FFFD or
+control characters, or one that gives only letters of a single script in a non-math font, since
+that reads like real text.
 
 ## Scanned pages and images
 
@@ -136,8 +137,9 @@ own labeled data with `pdf_strikethrough.calibration` and pass it as `recall_fir
 read as strikes. On a private labeled corpus (measured with 0.14.2),
 `ScanConfig.ruled_forms(rescue_clean_chains=False)` cuts false strikes from 133 to 26 (44 with
 `ruled_forms()` alone, 108 with `rescue_clean_chains=False` alone), with recall unchanged.
-`rescue_clean_chains=False` does nothing under `confidence_free()`. On a clean scan both cost recall, since a real strike there is also solid
-and straight and leaves OCR undamaged. Provisional: pin exactly if you rely on them.
+`rescue_clean_chains=False` does nothing under `confidence_free()`. On a clean scan both cost
+recall, since a real strike there is also solid and straight and leaves OCR undamaged.
+Provisional: pin exactly if you rely on them.
 
 ## Other inputs
 
@@ -323,10 +325,10 @@ don't recognize. The telemetry report has its own `telemetry_version` under the 
 
 MIT, for this package's own code.
 
-Its dependencies are permissively licensed: pypdfium2 (Apache 2.0 or BSD 3-Clause) and the PDFium
-it bundles (BSD 3-Clause with Apache 2.0 parts; the libraries built into PDFium carry their own
-licenses, listed in pypdfium2's wheels), pypdf (BSD 3-Clause), NumPy, SciPy, Pillow and ONNX
-Runtime. No required or optional dependency is under the GNU GPL or AGPL. Up to 0.14.2 the package
-depended on PyMuPDF (GNU AGPL v3.0 or a commercial license). The frontier benchmark's tooling in
-`benchmarks/frontier/` is separate and uses PyMuPDF; see
+Its direct dependencies are permissively licensed: pypdfium2 (Apache 2.0 or BSD 3-Clause) and the
+PDFium it bundles (BSD 3-Clause with Apache 2.0 parts), pypdf (BSD 3-Clause), NumPy, SciPy, Pillow
+and ONNX Runtime. No direct dependency, required or optional, is under the GNU GPL or AGPL. The
+packages they install and the libraries bundled in their wheels carry their own licenses, listed in
+each wheel. Up to 0.14.2 the package depended on PyMuPDF (GNU AGPL v3.0 or a commercial license).
+The frontier benchmark's tooling in `benchmarks/frontier/` is separate and uses PyMuPDF; see
 [`NOTICE`](https://github.com/niles-liu/pdf-strikethrough-detect/blob/main/NOTICE).

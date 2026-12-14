@@ -2,7 +2,7 @@
 PyMuPDF's calls: ``get_drawings``, the paint log (``get_bboxlog``), the text trace
 (``get_texttrace``) numbered by the same count, and the image boxes (``get_image_info``).
 
-Every rule here was measured on PyMuPDF's output with synthetic pages and checked on the public
+Every rule here was measured on PyMuPDF's output with synthetic pages and checked on the benchmark
 corpus: that output is the specification, their code is not. Coordinates are MuPDF's unrotated
 page space: a point ``(x, y)`` of PDF space is ``(x - crop.left, crop.top - y)``.
 
@@ -39,10 +39,9 @@ Rendering (:func:`render`) draws that same copy on white at MuPDF's pixmap size
 (:func:`pixmap_size`), rotation applied; gray is converted from the RGB render as MuPDF converts
 it (:func:`_gray`). A scanned page's image drawn one image pixel to one output pixel renders as
 MuPDF renders it, also when its edges lie a hair outside whole pixels (:func:`_snaps`); elsewhere
-the pixels differ where the libraries draw differently: edges
-(anti-aliasing), images scaled up or down (resampling), the glyphs of fonts a file does not embed
-(each library substitutes its own), and colors by a level here and there (MuPDF converts them
-through color profiles).
+the pixels differ where the libraries draw differently: edges (anti-aliasing), images scaled up or
+down (resampling), the glyphs of fonts a file does not embed (each library substitutes its own),
+and colors by a level here and there (MuPDF converts them through color profiles).
 
 Known differences: a path filled with a shading pattern reads as a white fill (MuPDF: no drawing,
 a shading). An annotation with no appearance stream gets PDFium's own where it makes one (Text,
@@ -158,8 +157,8 @@ def page_rect(fr):
 def to_frame(fr, x0, y0, x1, y1):
     """An unrotated-space box as a box in the page's displayed (rotated) frame, normalized, with
     MuPDF's arithmetic: single precision, rounded after each operation. (When the page's height or
-    width falls exactly halfway between two single-precision values, MuPDF's rotation can use the
-    other neighbour: the last bit can differ on a rotated page.)"""
+    width falls exactly halfway between two single-precision values, MuPDF's coordinates can
+    differ in the last bit on a rotated page.)"""
     w, h, turns = fr
     x0, y0, x1, y1 = _f32(x0), _f32(y0), _f32(x1), _f32(y1)
     if turns == 1:
@@ -202,10 +201,9 @@ def pixmap_size(fr, zoom):
 # copies pixel for pixel a scan drawn a single-precision step larger than its page (as a writer
 # working in single precision leaves one), at every rotation and mirrored, where PDFium resamples
 # an image once an edge lies outside its pixel at all (3 to 4% of such a scan's pixels then move,
-# by up to 208 levels). For an image placed off its pixels by hand, MuPDF's choice follows its own
-# single-precision arithmetic (it copies some within 0.001 px and resamples others); this rule
-# takes every edge alike, 0.001 px being more than a single-precision step of a page's size at
-# the resolutions rendered here.
+# by up to 208 levels). For an image placed off its pixels by hand, MuPDF copies some within
+# 0.001 px and resamples others; this rule takes every edge alike, 0.001 px being more than a
+# single-precision step of a page's size at the resolutions rendered here.
 _SNAP = 0.001
 # where a moved edge is put: this far inside its pixel, clear of PDFium's single-precision
 # rounding (PDFium copies an image whose edges lie inside its pixels; measured to 0.4 px)
@@ -299,7 +297,7 @@ def _gray(rgb):
     """An RGB render's gray as MuPDF renders a page gray: the sRGB-encoded luminance of the
     linear sRGB color, weighted by :data:`_LUMA`, rounded; a pixel whose three channels are equal
     keeps its value. Measured: on scanned pages, the same as MuPDF's gray but for one level on a
-    few percent of the colored pixels (MuPDF's color management works from tables); on flat fills
+    few percent of the colored pixels (MuPDF converts through color profiles); on flat fills
     within one level."""
     return _gray_of(rgb[..., 0], rgb[..., 1], rgb[..., 2])
 

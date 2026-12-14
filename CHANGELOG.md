@@ -47,12 +47,14 @@ The API breaks. To move from 0.14:
   Japanese or Korean font is still drawn with the system's. The built-in fonts cover Latin text
   only: text in another script in such a font, Cyrillic or Greek for example, can be missing from
   a render. Other code in the process that draws PDFs with pypdfium2 gets the same fonts.
+- The `dev` extra adds reportlab, which writes the tests' PDFs.
 
 ### Removed
 - The PyMuPDF dependency: installing the package no longer installs PyMuPDF, and nothing in it
   imports PyMuPDF. An installed PyMuPDF is left in place.
-- `method="flag"` (in `strikethroughs_in_pdf`, `detect_pdf`, `page_strikes` and the CLI's
-  `--method`) and `native_flag_strikes`; asking for it raises `ValueError` naming what to use. The
+- `method="flag"` (in `strikethroughs_in_pdf`, `detect_pdf`, `page_strikes`, `native_doc_strikes`
+  and the CLI's `--method`) and `native_flag_strikes`; the method raises `ValueError` (in the CLI, a
+  usage error) and the function `AttributeError`, each naming what to use. The
   README's 99.8% flag-confirmation figure stays as a result measured with 0.14.2, and
   `benchmarks/confirmation_rate.py`, which needs the flag, is removed (it is kept at the v0.14.2
   tag).
@@ -65,14 +67,13 @@ The API breaks. To move from 0.14:
   `.pt` checkpoint when torch is installed.
 
 ### Known differences from 0.14.2
-PDFs are read and rendered by PDFium and pypdf, following rules measured on PyMuPDF's output; what
-still differs is below. On the benchmark corpus (10 public redline PDFs), 57 of 0.14.2's 55,669
-`vector` records (0.10%) differ in text or presence: 26 words ending in a soft hyphen, 30 records on
-formula pages whose fonts map glyphs to the wrong characters, and one other. The rest are identical
-or differ only in rounding (boxes by under 0.0001 of the page, `coverage` by 0.001) and in
-`stroke_color` (below), except 34 boxes moved on those formula pages. On the README's 472 printed
-scanned pages the default finds 2 struck words fewer (88.9% either way), and the README's recovery
-and Azure DI figures are re-measured with this release.
+On the benchmark corpus (10 public redline PDFs), 57 `vector` records (0.10% of 0.14.2's 55,669)
+differ in text or presence: 26 words ending in a soft hyphen, 30 records on formula pages whose
+fonts map glyphs to the wrong characters (20 of them found only by 0.15.0), and one other. The rest
+are identical or differ only in rounding (boxes by under 0.0001 of the page, `coverage` by 0.001)
+and in `stroke_color` (below), except 34 boxes moved on those formula pages. On the README's 472
+printed pages with DI words the default finds 2 struck words fewer (88.9% either way), and the
+README's recovery and Azure DI figures are re-measured with this release.
 - Text: a soft hyphen (U+00AD) ending a word reads `-`. A glyph a font's character map sends to
   U+FFFD reads U+FFFD, and DEL and C1 control characters are kept, where 0.14.2 read the
   encoding's letter. U+200D (zero width joiner) is kept, where 0.14.2 dropped it. Latin ligatures
@@ -84,8 +85,8 @@ and Azure DI figures are re-measured with this release.
   0.02 for most others; one color in the corpus differs by up to 0.033.
 - Rendering: the gray render can be one level off 0.14.2's on colored pixels, edges are
   anti-aliased differently, and an image drawn scaled is resampled with other filters. An image
-  drawn at its own resolution (one image pixel to one output pixel) is copied pixel for pixel, as
-  in 0.14.2.
+  drawn on the page itself at its own resolution (one image pixel to one output pixel) is copied
+  pixel for pixel, as in 0.14.2.
 - Damaged files: a cut-short file is read, with the repaired warning, where 0.14.2 could refuse
   it. Objects that are not where the file's index says are found at open and the file is read
   repaired, with that warning, where 0.14.2 repaired it while reading the pages and raised
@@ -95,8 +96,12 @@ and Azure DI figures are re-measured with this release.
   for, and a `/Count` larger than the file's objects gives the warning for a short tree rather
   than an error. On a repaired file, a `/Count` far above the pages it holds can lose its warning;
   the repaired warning stands.
-- The CLI no longer reads HTML, EPUB, XPS or GIF files, which 0.14.2 read through MuPDF without
-  documenting it: it refuses them, pointing a GIF to `detect_image_file`.
+- Layers (optional content) follow the PDF specification: what a document hides when it opens is
+  left out. 0.14.2 also reported a `/StrikeOut` annotation on a hidden layer (`annot`, `both`), and
+  could read hidden words and strikes, or miss shown ones, where a layer membership rule uses
+  `/AllOn`, `/AnyOff` or `/VE`, or a layer's `/Intent` does not match the document's.
+- The CLI no longer reads HTML, EPUB, XPS, SVG, plain-text, GIF or other files that 0.14.2 read
+  through MuPDF without documenting it: it refuses them, pointing an image to `detect_image_file`.
 
 ## [0.14.2] - 2026-11-07
 

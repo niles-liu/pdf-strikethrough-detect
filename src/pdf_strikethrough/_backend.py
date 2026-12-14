@@ -103,15 +103,16 @@ class Quad(NamedTuple):
 
 
 class Annot(NamedTuple):
-    """A markup annotation: ``hidden`` when it paints no ink (/Hidden or /NoView), ``vertices``
-    its QuadPoints as ``(x, y)`` pairs (empty when it has none), ``rect`` its /Rect, ``info`` its
-    author, dates and id as MuPDF names them (``title``, ``creationDate``, ``modDate``, ``id``),
-    ``stroke`` its stroke color or None."""
+    """A markup annotation: ``hidden`` when it paints no ink (/Hidden or /NoView, or a layer
+    hidden when the document opens), ``vertices`` its QuadPoints as ``(x, y)`` pairs (empty when
+    it has none), ``rect`` its /Rect, ``info`` its author, dates and id as MuPDF names them
+    (``title``, ``creationDate``, ``modDate``, ``id``), ``stroke`` its /C components (``[]``
+    without /C; None when hidden)."""
     hidden: bool
     vertices: list
     rect: Rect
     info: dict
-    stroke: tuple | None
+    stroke: list | None
 
 
 class _Pdfium:

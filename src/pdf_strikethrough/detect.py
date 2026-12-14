@@ -62,7 +62,7 @@ class GarbledTextWarning(UserWarning):
 
 
 class EncryptedPdfError(ValueError):
-    """The PDF is password-protected; decrypt or authenticate before processing."""
+    """The PDF needs a password to open; save a decrypted copy before processing."""
 
 
 class InvalidPdfError(ValueError):
@@ -164,7 +164,8 @@ def _open_doc(source):
     except _backend.Unreadable as e:
         if e.image:
             raise InvalidPdfError(f"not a PDF: it reads as an image ({e.image}); for an "
-                                  "image use detect_image_file") from e
+                                  "image use detect_image_file (the command line reads an image "
+                                  "file named .png, .jpg, .tiff, .bmp or .webp)") from e
         raise InvalidPdfError(f"not a readable PDF: it cannot be opened ({e})") from e
     except _backend.BrokenTree as e:
         raise InvalidPdfError(f"not a readable PDF: its page tree is broken ({e})") from e
@@ -213,7 +214,7 @@ def _text_visibility(page):
     return visible, invisible
 
 
-def classify_page_source(page, *, _words=None):
+def classify_page_source(page, *, _page_words=None):
     """'native' | 'scanned' | 'blank' for one page of a document ``open_pdf`` opened.
 
     Heavy raster-image coverage alone is not a scan: a born-digital page can carry a full-bleed
@@ -223,7 +224,7 @@ def classify_page_source(page, *, _words=None):
     pages, such as signatures and cover sheets, stay native) unless all of it is an invisible OCR
     layer over a raster (a scan filling only part of the page is still a scan).
 
-    ``_words`` takes the page's words from a caller that has them (read here otherwise, only on
+    ``_page_words`` takes the page's words from a caller that has them (read here otherwise, only on
     the light-image branch that needs them, and only when a character or two cannot tell)."""
     page = _backend.public_page(page)
     img_cov = _image_coverage(page)
@@ -234,8 +235,8 @@ def classify_page_source(page, *, _words=None):
         if visible and has_drawings and not invisible:
             return "native"
         return "scanned"
-    if _words is not None:
-        has_text = any(w[4].strip() for w in _words)
+    if _page_words is not None:
+        has_text = any(w[4].strip() for w in _page_words)
     else:
         has_text = page.surely_has_word_text() or any(w[4].strip() for w in page.words())
     if has_text:
@@ -1069,7 +1070,7 @@ def _di_pages(di_result):
                     else None
                 out[num - 1 if isinstance(num, int) and num >= 1 else i] = page
             return out
-        raise ValueError("di_result has no 'pages' list — pass the analyze result JSON "
+        raise ValueError("di_result has no 'pages' list: pass the analyze result JSON "
                          "(the dict with pages/paragraphs/...) or the SDK result's .as_dict()")
     raise TypeError(
         f"di_result must be the dict/JSON form of the Azure DI analyze result "
@@ -1135,7 +1136,7 @@ def _normalize_words_by_page(words_by_page):
         return {int(k): v for k, v in words_by_page.items()}
     seq = list(words_by_page)
     if seq and hasattr(seq[0], "bbox"):
-        raise TypeError("words_by_page is a flat list of words; it maps pages to word lists — "
+        raise TypeError("words_by_page is a flat list of words; it maps pages to word lists: "
                         "pass {0: words} (or words= for a single-frame image)")
     return dict(enumerate(seq))
 
@@ -1269,7 +1270,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
     records (not by stripping the markdown), so the two always agree. A PDF that had to be
     repaired to open it carries a warning: its text or drawings may be incomplete. So does one
     whose page tree holds fewer pages than it says: ``page_count`` is the pages its page tree
-    holds, all of which are read. A page the tree names that is not in the file is read as a
+    holds. A page the tree names that is not in the file is read as a
     blank page, with a warning.
     """
     tel = _Telemetry() if telemetry else None
@@ -1328,7 +1329,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
                     nat_words = page.words()   # once: detectors, garbled check, markdown
                     chars = native._PageChars(page)
                     garb = native._garbled_words(page, nat_words, chars)
-                    recs = native.page_strikes(page, pno, method, _words=nat_words, _garbled=garb,
+                    recs = native.page_strikes(page, pno, method, _page_words=nat_words, _garbled=garb,
                                                _chars=chars)
                 for r in recs:
                     r["final"], r["verdict"] = True, "struck"
@@ -1411,7 +1412,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
                     with _clock(pt, "detect"):
                         chars = native._PageChars(page)
                         garb = native._garbled_words(page, nat_words, chars)
-                        recs = native.page_strikes(page, pno, method, _words=nat_words,
+                        recs = native.page_strikes(page, pno, method, _page_words=nat_words,
                                                    _garbled=garb, _chars=chars)
                     for r in recs:
                         r["final"], r["verdict"] = True, "struck"

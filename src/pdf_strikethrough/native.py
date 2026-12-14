@@ -439,14 +439,11 @@ class _PageChars:
 
 
 class _PaintOrder:
-    """Where in a page's paint order its text and its drawings come, read on first use.
-    ``get_bboxlog`` lists the paint operations in order and ``get_texttrace`` numbers its text by
-    the same count. ``get_drawings`` numbers them too but leaves out a path with no segments (a
-    lone moveto, which PyMuPDF before 2.0 skips, and 2.0 too when it is closed), so each drawing
-    (``drawn``: ``(seqno, type, rect, ...)`` per drawing, see :func:`_strokes`) is found in the
-    log by its kind, its box and its ``seqno``, which counts the operations before it that are not
-    skipped paths. A failed pass, or a drawing not found where its ``seqno`` puts it, leaves the
-    order unknown."""
+    """Where in a page's paint order its text and its drawings come, read on first use. The paint
+    log lists the paint operations in order; the text trace and the drawings number theirs by the
+    same count (``seqno``). Each drawing (``drawn``: ``(seqno, type, rect, ...)`` per drawing, see
+    :func:`_strokes`) is found in the log by its kind, its box and its ``seqno``. A failed pass, or
+    a drawing not found where its ``seqno`` puts it, leaves the order unknown."""
 
     def __init__(self, page, drawn):
         self.page, self.drawn, self._read = _backend.page(page), drawn, None
@@ -486,9 +483,9 @@ class _PaintOrder:
 
 def _align_drawings(ops, drawn):
     """``{seqno: index in ops}`` for the drawings `drawn` (``(seqno, type, rect, ...)`` in order)
-    in the paint log `ops` (``get_bboxlog``), or None when one is not where its ``seqno`` puts it.
-    A path in the log that is not the next drawing is one ``get_drawings`` skips; a fill and
-    stroke of one path (type ``fs``) take two operations."""
+    in the paint log `ops`, or None when one is not where its ``seqno`` puts it. A path in the log
+    that is not the next drawing is passed over; a fill and stroke of one path (type ``fs``) take
+    two operations."""
     at, k, n, i = {}, 0, 0, 0                  # next drawing, operations numbered, log index
     while i < len(ops):
         kind, box = ops[i]
@@ -527,7 +524,7 @@ def _attaches(c):
 def _char_em(ch, asc, desc, c, s, k):
     """The em one character's glyph is drawn at, its vertical scale: its box height over the
     box's height in ems. PyMuPDF makes the box ascender minus descender ems tall, or exactly 1 em
-    when that is under 1 (LaTeX's Type1 fonts) or when the ascender is about 0, and the text
+    when that is under 1 (LaTeX's Type1 fonts), and the text
     layer does the same. The span's ``size`` is not this em when text is stretched (``Tz``, a
     text matrix scaled unevenly). ``c`` and ``s`` are the absolute cosine and sine of the line's
     direction, ``k`` is c*c - s*s."""
@@ -535,7 +532,7 @@ def _char_em(ch, asc, desc, c, s, k):
     # the glyph box's own height, undoing its axis-aligned box's growth on a sloped line
     h = (b[3] - b[1]) if not s else ((b[3] - b[1]) * c - (b[2] - b[0]) * s) / k
     span = asc - desc
-    if asc < 1e-3 or span + 1.2e-7 < 1:      # PyMuPDF's own test, FLT_EPSILON included
+    if span < 1:                    # the text layer makes the box 1 em tall then (_textlayer)
         span = 1.0
     return h / span
 
@@ -1098,7 +1095,7 @@ def _stroke_span(word, txt, boxes, bands, exact, mid, roots=None):
     return _struck_span(txt, struck, cov, exact=exact, enters=enters), cov
 
 
-def native_page_strikes(page, page_index, *, _words=None, _chars=None, _garbled=None):
+def native_page_strikes(page, page_index, *, _page_words=None, _chars=None, _garbled=None):
     """Struck-word records for one native page, top to bottom then left to right (``markdown`` and
     ``passages`` read multi-column pages column by column instead).
 
@@ -1117,11 +1114,11 @@ def native_page_strikes(page, page_index, *, _words=None, _chars=None, _garbled=
 
     `page` is a page of a document ``open_pdf`` opened. A record whose word comes from a broken
     character map also carries ``garbled: True``: its ``text`` and ``chars`` are not what the page
-    shows (see :func:`_garbled_text`). ``_words``, ``_chars`` and ``_garbled`` take the page's
+    shows (see :func:`_garbled_text`). ``_page_words``, ``_chars`` and ``_garbled`` take the page's
     words, character data and garbled words from a caller that has them.
     """
     page = _backend.public_page(page)
-    words = page.words() if _words is None else _words
+    words = page.words() if _page_words is None else _page_words
     items = []                                # (word, text, overlay mask, kept indices, sized)
     for w in words:
         txt, over, keep = _split_overlay(w[4])
@@ -1237,8 +1234,7 @@ def _snap_rects_to_words(page, page_index, page_words, rects, tier, extra=None, 
     for (wx0, wy0, wx1, wy1, txt), (boxes, mask) in masks.items():
         if not any(mask):
             continue
-        # a mark enters an edge when a rect on the same line runs up to it from outside (MuPDF
-        # flags the letter after a struck word as a span of its own)
+        # a mark enters an edge when a rect on the same line runs up to it from outside
         gap = 0.35 * (wy1 - wy0)                        # about a word space
         enters = [False, False]
         for (sx0, sy0, sx1, sy1) in rects:
@@ -1265,7 +1261,7 @@ def _snap_rects_to_words(page, page_index, page_words, rects, tier, extra=None, 
     return out
 
 
-def native_annot_strikes(page, page_index, *, _words=None, _chars=None, _garbled=None):
+def native_annot_strikes(page, page_index, *, _page_words=None, _chars=None, _garbled=None):
     """Struck words from explicit ``/StrikeOut`` markup annotations: the redlines Acrobat, Preview,
     and other editors write as annotation objects (QuadPoints over the struck text), distinct from
     the vector drawings the geometry path reads.
@@ -1276,11 +1272,12 @@ def native_annot_strikes(page, page_index, *, _words=None, _chars=None, _garbled
       ``annot_author`` (/T), ``annot_created`` (/CreationDate), ``annot_modified`` (/M),
       ``annot_color`` (RGB 3-tuple), ``annot_id`` (/NM). "Who struck this, and when."
 
-    Hidden annotations (the /Hidden or /NoView flag) paint no ink, so they are skipped.
+    Hidden annotations (the /Hidden or /NoView flag, or on a layer hidden when the document
+    opens) paint no ink, so they are skipped.
 
     `page` is a page of a document ``open_pdf`` opened. A record whose word comes from a broken
     character map also carries ``garbled: True``: its ``text`` and ``chars`` are not what the page
-    shows (see :func:`_garbled_text`). ``_words``, ``_chars`` and ``_garbled`` take the page's
+    shows (see :func:`_garbled_text`). ``_page_words``, ``_chars`` and ``_garbled`` take the page's
     words, character data and garbled words from a caller that has them.
     """
     page = _backend.public_page(page)
@@ -1288,7 +1285,7 @@ def native_annot_strikes(page, page_index, *, _words=None, _chars=None, _garbled
               for rects in [_annot_quad_rects(a)] if rects]
     if not marked:                             # the words are read only for a page with some
         return []
-    words = page.words() if _words is None else _words
+    words = page.words() if _page_words is None else _page_words
     page_words = [w for w in words if w[4].strip()]
     if not page_words:
         return []
@@ -1363,7 +1360,7 @@ def _displaces(rec, cov):
     return not (b0 <= a0 and a1 <= b1)
 
 
-def page_strikes(page, page_index, method="vector", *, _words=None, _garbled=None, _chars=None):
+def page_strikes(page, page_index, method="vector", *, _page_words=None, _garbled=None, _chars=None):
     """Struck-word records for one native page by `method`:
       'vector':  this module's stroke-geometry detector (precise partial-char spans; default),
                  which also reads U+0336 overlay characters; 'annot' doesn't
@@ -1376,27 +1373,27 @@ def page_strikes(page, page_index, method="vector", *, _words=None, _garbled=Non
 
     `page` is a page of a document ``open_pdf`` opened. A record whose word comes from a broken
     character map carries ``garbled: True``: its ``text`` and ``chars`` are not what the page shows
-    (see :func:`_garbled_text`). ``_words``, ``_garbled`` and ``_chars`` take the page's words, its
+    (see :func:`_garbled_text`). ``_page_words``, ``_garbled`` and ``_chars`` take the page's words, its
     garbled entries and its _PageChars from a caller that has them.
     """
     check_method(method)
     page = _backend.public_page(page)
     if method == "annot":                     # reads the words only where it needs them
-        return native_annot_strikes(page, page_index, _words=_words, _chars=_chars,
+        return native_annot_strikes(page, page_index, _page_words=_page_words, _chars=_chars,
                                     _garbled=_garbled)
-    words = page.words() if _words is None else _words
+    words = page.words() if _page_words is None else _page_words
     chars = _chars if _chars is not None else _PageChars(page)   # one character extraction
     if method == "vector":
-        return native_page_strikes(page, page_index, _words=words, _chars=chars,
+        return native_page_strikes(page, page_index, _page_words=words, _chars=chars,
                                    _garbled=_garbled)
     if _garbled is None:
         _garbled = _garbled_words(page, words, chars)
-    out = native_page_strikes(page, page_index, _words=words, _chars=chars, _garbled=_garbled)
+    out = native_page_strikes(page, page_index, _page_words=words, _chars=chars, _garbled=_garbled)
     # annotations: add the record where nothing covers it, replace an overlay-only record it
     # displaces (_displaces), else GRAFT its forensics onto the covering record: a PDF
     # annotation's appearance stream is also caught by the vector path, so a union that merely
     # dropped it would lose the author/date/color evidence.
-    for a in native_annot_strikes(page, page_index, _words=words, _chars=chars,
+    for a in native_annot_strikes(page, page_index, _page_words=words, _chars=chars,
                                   _garbled=_garbled):
         cov = _covering_record(out, a)
         if cov is None:

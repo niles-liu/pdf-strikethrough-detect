@@ -22,9 +22,9 @@ is normalized, and goes through `back`.
 
 Known differences: MuPDF lists an annotation hidden by its /OC as shown. On a rotated page whose
 box's height or width falls exactly halfway between two single-precision values, MuPDF's
-coordinates can differ in the last bits (its rotation uses the other neighbour). An annotation with no
-appearance stream gets one from MuPDF, which widens its /Rect by half its line width; here the
-/Rect is read as stored (it matters only without /QuadPoints).
+coordinates can differ in the last bits. An annotation with no appearance stream gets one from
+MuPDF, which widens its /Rect by half its line width; here the /Rect is read as stored (it
+matters only without /QuadPoints).
 """
 from __future__ import annotations
 

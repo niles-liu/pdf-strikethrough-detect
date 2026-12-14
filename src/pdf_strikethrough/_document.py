@@ -15,7 +15,8 @@ structure. So a file is opened in steps, each of which can give PDFium a copy to
    and saves what it read, and both libraries read that copy. A file encrypted with an empty user
    password (one locked by an owner password only) is read the same way, through PDFium's copy
    saved without its encryption: pypdf decrypts AES only with a package the install leaves out, and
-   an encrypted file's hidden content cannot be cut from it (:mod:`_optional_content`).
+   pypdf cannot write the copy that leaves hidden content out (:mod:`_optional_content`) from an
+   encrypted file.
 3. **The page tree.** pypdf walks the whole tree (:func:`walk`): a cycle, or a node whose /Kids is
    not an array, makes the file unreadable; the pages it holds are read whatever its /Count entries
    say; a kid that is no dictionary reads as a blank page.
@@ -71,13 +72,13 @@ class Opened:
     """What :func:`open_pdf` read: ``pdf`` the PDFium document of the pages (None for a document
     of no page), ``reader`` pypdf's reader of the same bytes (None when pypdf cannot read them),
     ``data`` those bytes, ``count`` the pages, ``repaired`` whether the file was damaged, ``notes``
-    the warnings its page tree gives, ``version`` the header's PDF version ("1.7")."""
+    the warnings its page tree gives."""
 
-    __slots__ = ("pdf", "reader", "data", "count", "repaired", "notes", "version")
+    __slots__ = ("pdf", "reader", "data", "count", "repaired", "notes")
 
-    def __init__(self, pdf, reader, data, count, repaired, notes, version):
+    def __init__(self, pdf, reader, data, count, repaired, notes):
         self.pdf, self.reader, self.data, self.count = pdf, reader, data, count
-        self.repaired, self.notes, self.version = repaired, notes, version
+        self.repaired, self.notes = repaired, notes
 
 
 def read_source(source):
@@ -86,8 +87,9 @@ def read_source(source):
         return bytes(source), None
     if hasattr(source, "read"):
         return source.read(), getattr(source, "name", None)
-    with open(source, "rb") as f:
-        return f.read(), os.fspath(source)
+    path = os.fspath(source)                    # a path, never a file descriptor
+    with open(path, "rb") as f:
+        return f.read(), path
 
 
 def _image_format(data):
@@ -162,12 +164,6 @@ def _encrypted(pdf):
     """Whether PDFium opened `pdf` through a security handler: it is encrypted, and opened with
     the empty user password."""
     return raw.FPDF_GetSecurityHandlerRevision(pdf.raw) != -1
-
-
-def _version(data):
-    """The PDF version the header gives ("1.7"), or None."""
-    m = re.search(rb"%PDF-(\d\.\d)", data[:1024])
-    return m.group(1).decode() if m else None
 
 
 # ------------------------------------------------------------------------------------- the walk
@@ -270,7 +266,7 @@ def walk(reader):
             continue
         seen += 1
         if seen > MAX_KIDS:
-            raise BrokenTree(f"it lists more than {MAX_KIDS} pages")
+            raise BrokenTree(f"it lists more than {MAX_KIDS} entries")
         try:
             d = kid.get_object() if isinstance(kid, IndirectObject) else kid
         except Exception:       # noqa: BLE001  (an object pypdf cannot read is not a page)
@@ -315,10 +311,10 @@ def notes(w):
     if blank:
         shown = ", ".join(str(p) for p in blank[:10]) + (f" (+{len(blank) - 10} more)"
                                                           if len(blank) > 10 else "")
-        out.append(f"page {shown} of the PDF's page tree names no object in the file and is read "
-                   f"as a blank page" if len(blank) == 1 else
-                   f"pages {shown} of the PDF's page tree name no object in the file and are read "
-                   f"as blank pages")
+        out.append(f"page {shown} of the PDF's page tree is not a page object and is read as a "
+                   f"blank page" if len(blank) == 1 else
+                   f"pages {shown} of the PDF's page tree are not page objects and are read as "
+                   f"blank pages")
     return tuple(out)
 
 
@@ -501,14 +497,14 @@ def open_pdf(source):
         reader = _reader(data)
         w = walk(reader) if reader is not None else None
         if w is not None and w.count == 0:              # PDFium opens no document of no page
-            return Opened(None, reader, data, 0, False, notes(w), _version(data))
+            return Opened(None, reader, data, 0, False, notes(w))
         pdf, repaired = _from_what_is_left(data, e), True
     try:
         pdf, data, reader, repaired = _repaired(pdf, data, repaired)
         w = walk(reader) if reader is not None else None
         if w is not None and w.count == 0:           # PDFium counts what the tree claims
             pdf.close()
-            return Opened(None, reader, data, 0, repaired, notes(w), _version(data))
+            return Opened(None, reader, data, 0, repaired, notes(w))
         if w is not None and w.fix:
             data = fixed(data, reader, w)
             pdf.close()
@@ -519,5 +515,4 @@ def open_pdf(source):
     except BaseException:
         pdf.close()
         raise
-    return Opened(pdf, reader, data, count, repaired, () if w is None else notes(w),
-                  _version(data))
+    return Opened(pdf, reader, data, count, repaired, () if w is None else notes(w))
