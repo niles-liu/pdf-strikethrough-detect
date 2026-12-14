@@ -266,6 +266,20 @@ class Page:
             setattr(self._p, _GRAPHICS_ATTR, graphics)
         return graphics
 
+    def is_live(self):
+        """Whether this page object still belongs to its document: PyMuPDF cuts every page
+        object loose when pages are added, deleted or moved."""
+        return self._p.parent is not None
+
+    def reads_held(self):
+        """How much this page object keeps of what it read with PDFium (its text layer and its
+        graphics), as a count of characters and paint operations: 0 when it keeps nothing, as
+        with MuPDF reading it. What keeping the object costs (about 500 bytes each)."""
+        layer = getattr(self._p, _LAYER_ATTR, None)
+        graphics = getattr(self._p, _GRAPHICS_ATTR, None)
+        return ((0 if layer is None else sum(map(len, layer.lines)))
+                + (0 if graphics is None else len(graphics.log)))
+
     def words(self):
         """``get_text("words")``: ``(x0, y0, x1, y1, text, block, line, word)`` per word."""
         if TEXT_LIBRARY == "pdfium":

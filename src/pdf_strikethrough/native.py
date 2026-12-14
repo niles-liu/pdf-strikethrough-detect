@@ -1481,16 +1481,16 @@ def page_strikes(page, page_index, method="vector", words=None, _garbled=None, _
     return out
 
 
-def native_doc_strikes(doc, method="vector"):
+def native_doc_strikes(doc, method="vector", _kept=None):
     """Struck-word records across every page of an open fitz document, page by page, each page
     top to bottom then left to right. See :func:`page_strikes` for the `method` options. Raises
     InvalidPdfError when MuPDF repairs the damaged file as it reads the pages and the page count
-    changes."""
+    changes. `_kept`: pages already read, by page (``detect._classify``), taken over here."""
     from .detect import _check_page_count, _page      # detect imports this module
     doc = _backend.doc(doc)
     out, count = [], doc.page_count
     for pno in range(count):
-        page = _page(doc, pno, count)
+        page = _page(doc, pno, count, kept=_kept)
         out.extend(page_strikes(page, pno, method, words=page.words()))
     _check_page_count(doc, count)
     return out
