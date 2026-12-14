@@ -21,9 +21,9 @@ import pymupdf
 # for the pypdfium2 text layer in _textlayer.py while the two are compared.
 TEXT_LIBRARY = "mupdf"
 # Which library reads what the page paints (drawings, the paint log, the text trace, image
-# boxes), its geometry (rect, to_page_frame) and its annotations: "mupdf", or "pdfium" for
-# _graphics.py and _annots.py (pypdf; the text trace comes from the PDFium text layer, whichever
-# library reads the text).
+# boxes), renders it, gives its geometry (rect, to_page_frame) and reads its annotations:
+# "mupdf", or "pdfium" for _graphics.py and _annots.py (pypdf; the text trace comes from the
+# PDFium text layer, whichever library reads the text).
 GRAPHICS_LIBRARY = "mupdf"
 _PDFIUM_ATTR = "_pdf_strikethrough_pdfium"     # the PDFium document kept on a MuPDF document
 _LAYER_ATTR = "_pdf_strikethrough_text"        # the text layer kept on a MuPDF page
@@ -352,11 +352,17 @@ class Page:
 
     def pixmap_size(self, zoom):
         """``(width, height)`` in pixels of the page rendered at `zoom` (pixels per point)."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            from . import _graphics
+            return _graphics.pixmap_size(self._frame(), zoom)
         box = (self._p.rect * pymupdf.Matrix(zoom, zoom)).irect
         return box.width, box.height
 
     def render(self, dpi, gray):
         """The page rendered at `dpi` as a uint8 numpy array: (H, W) gray, or (H, W, 3) RGB."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            from . import _graphics
+            return _graphics.render(self._painted_page(), self._frame(), dpi, gray)
         import numpy as np
         pix = self._p.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY if gray else pymupdf.csRGB)
         a = np.frombuffer(pix.samples, dtype=np.uint8)

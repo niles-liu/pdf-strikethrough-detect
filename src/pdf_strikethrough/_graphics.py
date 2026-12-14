@@ -35,6 +35,14 @@ so :func:`flattened` gives a copy of the page with those appearances drawn into 
 the drawings, paint log, text and words are read from that copy. Optional content hidden when the
 document opens is left out (:mod:`._optional_content`), as MuPDF leaves it out.
 
+Rendering (:func:`render`) draws that same copy on white at MuPDF's pixmap size
+(:func:`pixmap_size`), rotation applied; gray is converted from the RGB render as MuPDF converts
+it (:func:`_gray`). A scanned page's image drawn one image pixel to one output pixel renders as
+MuPDF renders it; elsewhere the pixels differ where the libraries draw differently: edges
+(anti-aliasing), images scaled up or down (resampling), the glyphs of fonts a file does not embed
+(each library substitutes its own), and colors by a level here and there (MuPDF converts them
+through color profiles).
+
 Known differences: a path filled with a shading pattern reads as a white fill (MuPDF: no drawing,
 a shading). An annotation with no appearance stream gets PDFium's own where it makes one (Text,
 FreeText, Square, Circle, Highlight, Underline, Squiggly, StrikeOut, Ink), drawn differently from
@@ -160,6 +168,72 @@ def to_frame(fr, x0, y0, x1, y1):
     elif turns == 3:
         x0, y0, x1, y1 = y0, _f32(w - x1), y1, _f32(w - x0)
     return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
+
+
+def _side(n, zoom):
+    """One side of a render in pixels: `n` points at `zoom` pixels per point, in single precision,
+    rounded up once 0.001 is taken off (MuPDF's pixmap sizes, measured)."""
+    return math.ceil(_f32(_f32(n * _f32(zoom)) - 0.001))
+
+
+def pixmap_size(fr, zoom):
+    """``(width, height)`` in pixels of the page of :func:`frame` `fr` rendered at `zoom` pixels
+    per point, rotation applied, as MuPDF sizes it."""
+    _, _, w, h = page_rect(fr)
+    return _side(w, zoom), _side(h, zoom)
+
+
+def render(page, fr, dpi, gray):
+    """`page` (a ``pypdfium2.PdfPage``, as MuPDF paints it: annotations drawn in, hidden optional
+    content left out) rendered at `dpi` on white, rotation applied, at MuPDF's size
+    (:func:`pixmap_size`): a uint8 numpy array, (H, W) gray or (H, W, 3) RGB. Gray is converted
+    from the RGB render as MuPDF converts it (:func:`_gray`). Raises MemoryError when PDFium cannot
+    make a bitmap that size."""
+    import numpy as np
+    w, h = pixmap_size(fr, dpi / 72)
+    if w <= 0 or h <= 0:
+        rgb = np.full((max(h, 0), max(w, 0), 3), 255, np.uint8)
+        return rgb[..., 0].copy() if gray else rgb
+    bitmap = R.FPDFBitmap_Create(w, h, 0)
+    if not bitmap:
+        raise MemoryError(f"cannot render a {w}x{h} pixel page")
+    try:
+        R.FPDFBitmap_FillRect(bitmap, 0, 0, w, h, 0xFFFFFFFF)
+        z = dpi / 72          # PDFium's matrix starts from the page's displayed frame, in points
+        R.FPDF_RenderPageBitmapWithMatrix(bitmap, page.raw, R.FS_MATRIX(z, 0, 0, z, 0, 0),
+                                          R.FS_RECTF(0, 0, w, h), 0)
+        stride = R.FPDFBitmap_GetStride(bitmap)
+        buf = ctypes.cast(R.FPDFBitmap_GetBuffer(bitmap),
+                          ctypes.POINTER(ctypes.c_ubyte * (stride * h))).contents
+        bgrx = np.frombuffer(buf, np.uint8).reshape(h, stride)[:, :w * 4].reshape(h, w, 4)
+        rgb = bgrx[..., 2::-1].copy()
+    finally:
+        R.FPDFBitmap_Destroy(bitmap)
+    return _gray(rgb) if gray else rgb
+
+
+# sRGB's colorants' luminance against a D50 white, as MuPDF's gray render weighs them (measured)
+_LUMA = (0.2225, 0.7169, 0.0606)
+
+
+def _gray(rgb):
+    """An RGB render's gray as MuPDF renders a page gray: the sRGB-encoded luminance of the
+    linear sRGB color, weighted by :data:`_LUMA`, rounded; a pixel whose three channels are equal
+    keeps its value. Measured: on scanned pages, the same as MuPDF's gray but for one level on a
+    few percent of the colored pixels (MuPDF's color management works from tables); on flat fills
+    within one level."""
+    import numpy as np
+    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    out = r.copy()
+    colored = (r != g) | (g != b)
+    if colored.any():
+        c = np.arange(256) / 255.0
+        linear = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+        y = (linear[r[colored]] * _LUMA[0] + linear[g[colored]] * _LUMA[1]
+             + linear[b[colored]] * _LUMA[2])
+        v = np.where(y <= 0.0031308, 12.92 * y, 1.055 * np.maximum(y, 0) ** (1 / 2.4) - 0.055)
+        out[colored] = np.clip(np.rint(v * 255), 0, 255).astype(np.uint8)
+    return out
 
 
 class PageGraphics:
