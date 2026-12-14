@@ -239,6 +239,14 @@ def _gray(rgb):
     return out
 
 
+def image_boxes(page):
+    """:class:`PageGraphics`' ``images`` for `page`, read alone: the same walk with the paths
+    and the text left unread."""
+    graphics = PageGraphics.__new__(PageGraphics)
+    graphics._read(page, images_only=True)
+    return graphics.images
+
+
 class PageGraphics:
     """What one PDFium page (a ``pypdfium2.PdfPage``) paints, read once: ``drawings`` (dicts in
     ``get_drawings``' shape), ``log`` (``(kind, box)`` per painted operation), ``images`` (boxes)
@@ -246,7 +254,11 @@ class PageGraphics:
     None for clip-only text)."""
 
     def __init__(self, page):
+        self._read(page, images_only=False)
+
+    def _read(self, page, images_only):
         self.drawings, self.log, self.images, self.text_ops = [], [], [], []
+        self._images_only = images_only
         L, _B, _R, T = page_box(page)
         self._L, self._T = L, T
         raw = page.raw
@@ -273,6 +285,8 @@ class PageGraphics:
         for i in range(count):
             obj = get(i)
             kind = R.FPDFPageObj_GetType(obj)
+            if kind in (R.FPDF_PAGEOBJ_PATH, R.FPDF_PAGEOBJ_TEXT) and self._images_only:
+                continue
             if kind == R.FPDF_PAGEOBJ_PATH:
                 self._path(obj, outer)
             elif kind == R.FPDF_PAGEOBJ_TEXT:

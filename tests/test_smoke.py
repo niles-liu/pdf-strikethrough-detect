@@ -88,8 +88,8 @@ def test_native_vector_and_both_on_synthetic_pdf():
 def test_detect_pdf_extracts_words_once_per_native_page(monkeypatch):
     """Under method='both', a native page reads its words once and threads them through the
     vector + flag detectors and the markdown match, instead of re-reading them per call (was up
-    to four reads/page). classify's own light-image-branch read is the only other one, so the
-    page totals two, not four."""
+    to four reads/page). classify tells the page has text from a character or two, without
+    reading its words, so the page totals one."""
     from pdf_strikethrough import _backend
     doc = _synthetic_native_pdf()
     calls = {"words": 0}
@@ -102,7 +102,7 @@ def test_detect_pdf_extracts_words_once_per_native_page(monkeypatch):
     monkeypatch.setattr(_backend.Page, "words", counting)
     res = st.detect_pdf(ours(doc), method="both")
     assert res["n_struck_final"] == 2
-    assert calls["words"] == 2      # classify (1) + one threaded per-page extraction (1)
+    assert calls["words"] == 1      # one threaded per-page extraction
     doc.close()
 
 

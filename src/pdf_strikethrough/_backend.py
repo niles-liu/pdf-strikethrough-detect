@@ -22,6 +22,7 @@ _PDFIUM_ATTR = "_pdf_strikethrough_pdfium"      # the PDFium side kept on an ope
 _LAYER_ATTR = "_pdf_strikethrough_text"         # the text layer kept on a page
 _GRAPHICS_ATTR = "_pdf_strikethrough_graphics"  # the PDFium graphics kept on a page
 _FRAME_ATTR = "_pdf_strikethrough_frame"        # the PDFium page frame kept on a page
+_IMAGES_ATTR = "_pdf_strikethrough_images"      # its image boxes, read alone, kept on a page
 
 
 class Point(NamedTuple):
@@ -251,8 +252,27 @@ class Page:
         return bool(self._graphics().drawings)
 
     def image_boxes(self):
-        """The box of each image the page draws, in unrotated space."""
-        return list(self._graphics().images)
+        """The box of each image the page draws, in unrotated space. Read alone (and kept) while
+        the page's graphics are not read: the same boxes, without the paths."""
+        graphics = getattr(self._p, _GRAPHICS_ATTR, None)
+        if graphics is not None:
+            return list(graphics.images)
+        images = getattr(self._p, _IMAGES_ATTR, None)
+        if images is None:
+            from . import _graphics
+            images = _graphics.image_boxes(self._painted_page())
+            setattr(self._p, _IMAGES_ATTR, images)
+        return list(images)
+
+    def surely_has_word_text(self):
+        """True when :meth:`words` surely holds a word with text (not all white space), told from
+        a character or two while the text layer is not read (exactly, once it is); None when
+        that cannot be told without reading it."""
+        layer = getattr(self._p, _LAYER_ATTR, None)
+        if layer is not None:
+            return any(w[4].strip() for w in layer.words()) or None
+        from . import _textlayer
+        return _textlayer.surely_has_word_text(self._painted_page())
 
     def pixmap_size(self, zoom):
         """``(width, height)`` in pixels of the page rendered at `zoom` (pixels per point)."""
