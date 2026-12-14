@@ -75,12 +75,13 @@ struck = [w for w in res["words"] if w["final"]]
 `detect_pdf` routes each page: native pages take the exact path, scanned pages go through stroke
 geometry, OCR word boxes and StrikeNet (the bundled model), and `markdown`, `clean_text` and
 `passages` cover both. A scanned page with no OCR raises `OcrRequiredError` (`on_missing_ocr="skip"`
-skips it). A password-protected PDF raises `EncryptedPdfError`, and a file that is not a readable
-PDF (an image, say, or one whose page tree MuPDF cannot walk) raises `InvalidPdfError` before any
-page is detected. A damaged file whose page count changes as MuPDF repairs it while reading the
-pages raises it too, possibly after some pages are detected. A page tree holding pages MuPDF does
-not read (a `/Count` in it too low) gives a warning with the count. An image's dpi comes from its
-metadata (else 200), and a photo's EXIF rotation is applied.
+skips it). A PDF that needs a password to open raises `EncryptedPdfError`; one locked only
+against editing is read. A file that is not a readable PDF (an image, say, or one whose page tree
+is broken) raises `InvalidPdfError` before any page is detected. A damaged or cut-short file is
+repaired as it opens, with a warning that text or drawings may be missing. Every page the page
+tree holds is read: a `/Count` claiming more pages than it holds gives a warning with both counts,
+and a page the tree names but the file does not hold is read blank, with a warning. An image's dpi
+comes from its metadata (else 200), and a photo's EXIF rotation is applied.
 
 Every record has a `verdict`: `"struck"`, `"clean"` or `"unsure"`, and `final` is true exactly when
 it is `"struck"`. Born-digital records are always `"struck"`. On a scan, `"clean"` means StrikeNet
@@ -95,13 +96,13 @@ copy of `res["words"]` with a reviewer's changes to `final`, `st.render_text(res
 
 OCR supplies the word boxes; geometry and the model do the detecting. Measured by rasterizing
 born-digital redline pages and scoring against the native detector's strikes (3 documents, 24
-pages, 2,170 strikes;
+pages, 2,165 strikes;
 [`benchmarks/scanned_recovery.py`](https://github.com/niles-liu/pdf-strikethrough-detect/blob/main/benchmarks/scanned_recovery.py)):
 
 | Backend | Setup | Strikes recovered | Word boxes |
 |---|---|---|---|
-| Azure Document Intelligence (`di_result=`) | cloud, paid | 95.2% with the default; 97.9% with `confidence_free()` | exact words |
-| RapidOCR (`[rapidocr]`) | pip only | 97.3% | phrases |
+| Azure Document Intelligence (`di_result=`) | cloud, paid | 95.7% with the default; 98.1% with `confidence_free()` | exact words |
+| RapidOCR (`[rapidocr]`) | pip only | 97.2% | phrases |
 | Tesseract (`[tesseract]`) | system binary | not benchmarked | words |
 
 **Confidence.** RapidOCR's confidences are near 1.0 whether a word is struck or not, so every entry
@@ -110,7 +111,7 @@ which uses the Azure DI calibration (`ScanConfig()`). That calibration was built
 forms, where DI reads struck words lower than clean ones; on a crisp printed scan it reads them
 alike. On 472 printed pages with DI words (synthetic redlines, Senate bills and a public redline
 corpus, none from the frontier benchmark's test sets), the default finds 88.9% of struck words and
-marks 203 of 111,955 live ones; `confidence_free()` finds 92.6% and marks 719. Every `ScanConfig`
+marks 202 of 111,955 live ones; `confidence_free()` finds 92.6% and marks 718. Every `ScanConfig`
 constructor and preset except `confidence_free()` uses the DI calibration unless given
 `confidence_gating=False`: with another engine, start from `ScanConfig.confidence_free(...)`, which
 takes the same fields.
@@ -132,10 +133,10 @@ as a letter page); an OCR backend of your own is handed every page.
 own labeled data with `pdf_strikethrough.calibration` and pass it as `recall_first(cnn_p_hi=...)`.
 
 **Degraded ruled forms (provisional).** On faint, heavily ruled scans, printed rules crossing text
-read as strikes. On a private labeled corpus, `ScanConfig.ruled_forms(rescue_clean_chains=False)`
-cuts false strikes from 133 to 26 (44 with `ruled_forms()` alone, 108 with
-`rescue_clean_chains=False` alone), with recall unchanged. `rescue_clean_chains=False` does nothing
-under `confidence_free()`. On a clean scan both cost recall, since a real strike there is also solid
+read as strikes. On a private labeled corpus (measured with 0.14.2),
+`ScanConfig.ruled_forms(rescue_clean_chains=False)` cuts false strikes from 133 to 26 (44 with
+`ruled_forms()` alone, 108 with `rescue_clean_chains=False` alone), with recall unchanged.
+`rescue_clean_chains=False` does nothing under `confidence_free()`. On a clean scan both cost recall, since a real strike there is also solid
 and straight and leaves OCR undamaged. Provisional: pin exactly if you rely on them.
 
 ## Other inputs
@@ -226,7 +227,7 @@ middle. Reading order is column-aware.
 | Printed scans | validated (the recovery table above) |
 | Two-column pages, struck table rows, strikes across hyphenated line breaks | handled |
 | CJK text-layer PDFs | handled: a strike is horizontal whatever the script |
-| CJK scans | many false strikes: 13 to 29% of unstruck Korean, Chinese and Japanese words on synthetic 200 dpi sans-serif scans (a serif Chinese font more than doubled it), from horizontal strokes inside characters; check `markdown` before trusting `clean_text` |
+| CJK scans | many false strikes: 13 to 29% of unstruck Korean, Chinese and Japanese words on synthetic 200 dpi sans-serif scans, measured with 0.14.2 (a serif Chinese font more than doubled it), from horizontal strokes inside characters; check `markdown` before trusting `clean_text` |
 | Handwritten strikes | mostly missed: under 5% of struck words found on BRESSAY's pages (a public dataset of handwriting); on such pages `st.cnn.PAPER_WHITE_FROM = 240` marks fewer live words, for as many struck ones with Azure DI words and fewer with RapidOCR words (CHANGELOG, 0.14.2) |
 | Dashed strikes | often found only in part |
 | Strikes steeper than 12° (PDF) or 25° (scan) | not found |
@@ -322,6 +323,10 @@ don't recognize. The telemetry report has its own `telemetry_version` under the 
 
 MIT, for this package's own code.
 
-It depends on [PyMuPDF](https://github.com/pymupdf/PyMuPDF), which is licensed under the GNU AGPL
-v3.0 or commercially by Artifex. Using this package in a closed-source product or a hosted service
-may require a PyMuPDF commercial license.
+Its dependencies are permissively licensed: pypdfium2 (Apache 2.0 or BSD 3-Clause) and the PDFium
+it bundles (BSD 3-Clause with Apache 2.0 parts; the libraries built into PDFium carry their own
+licenses, listed in pypdfium2's wheels), pypdf (BSD 3-Clause), NumPy, SciPy, Pillow and ONNX
+Runtime. No required or optional dependency is under the GNU GPL or AGPL. Up to 0.14.2 the package
+depended on PyMuPDF (GNU AGPL v3.0 or a commercial license). The frontier benchmark's tooling in
+`benchmarks/frontier/` is separate and uses PyMuPDF; see
+[`NOTICE`](https://github.com/niles-liu/pdf-strikethrough-detect/blob/main/NOTICE).

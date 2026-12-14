@@ -11,12 +11,17 @@ reproducible. The cached Azure DI results that `scanned_recovery.py` reads are h
 [`niles-liu/strikethrough-benchmark`](https://huggingface.co/datasets/niles-liu/strikethrough-benchmark)
 dataset and fetched and verified the same way, so that benchmark needs no Azure account.
 
+**Corpus terms.** The corpus files are third-party documents, not part of this repository or the
+package and not under its MIT license. The federal ones (the Copyright Office, FDIC, CEQ and EPA
+redlines) are works of the US government and in the public domain (17 U.S.C. 105); the two
+California documents and the City of Gretna's keep their publishers' terms.
+
 ## Scripts
 
 | Script | Reproduces | Needs |
 |---|---|---|
 | [`fetch_corpus.py`](fetch_corpus.py) | *(setup)* downloads every file the manifest lists into `corpus/` and verifies its sha256 | network access |
-| [`scanned_recovery.py`](scanned_recovery.py) | the "Choosing an OCR backend" recovery table: RapidOCR, and Azure DI under its default calibration and `confidence_free()` | the PDFs + the cached DI results + `[rapidocr]` |
+| [`scanned_recovery.py`](scanned_recovery.py) | the README's "OCR backends" recovery table: RapidOCR, and Azure DI under its default calibration and `confidence_free()` | the PDFs + the cached DI results + `[rapidocr]` |
 | [`prep_scanned_di.py`](prep_scanned_di.py) | *(one-time asset generator for the above)* rasterizes struck pages, runs Azure DI once, caches the result | an Azure DI key in the repo `.env` |
 | [`confidence_veto.py`](confidence_veto.py) | the ruled-forms precision numbers (issues #4, #7): `--ab` scores the printed-rule veto, `--switches` scores all four combinations of the two provisional switches | a **private** ruled-form corpus + per-doc `di-result.json` + a `ground-truth.json` label set |
 
