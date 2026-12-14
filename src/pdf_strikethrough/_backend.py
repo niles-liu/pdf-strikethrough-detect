@@ -17,6 +17,8 @@ from typing import NamedTuple
 
 import pymupdf
 
+from ._document import BrokenTree, NeedsPassword, Unreadable  # noqa: F401  (detect catches them)
+
 # Which library reads the text side (words, rawdict, dict, font names): "mupdf", or "pdfium"
 # for the pypdfium2 text layer in _textlayer.py while the two are compared.
 TEXT_LIBRARY = "mupdf"
@@ -25,6 +27,9 @@ TEXT_LIBRARY = "mupdf"
 # "mupdf", or "pdfium" for _graphics.py and _annots.py (pypdf; the text trace comes from the
 # PDFium text layer, whichever library reads the text).
 GRAPHICS_LIBRARY = "mupdf"
+# Which library opens a document: "mupdf", or "pdfium" for PDFium and pypdf (_document.py, which
+# also repairs a damaged file and walks its page tree), with both switches above on "pdfium".
+DOCUMENT_LIBRARY = "mupdf"
 _PDFIUM_ATTR = "_pdf_strikethrough_pdfium"     # the PDFium document kept on a MuPDF document
 _LAYER_ATTR = "_pdf_strikethrough_text"        # the text layer kept on a MuPDF page
 _GRAPHICS_ATTR = "_pdf_strikethrough_graphics"  # the PDFium graphics kept on a MuPDF page
@@ -314,6 +319,8 @@ class Page:
     def strikeout_dict(self):
         """``get_text("dict")`` with styles and vectors collected, so a span MuPDF judges struck
         has STRIKEOUT_FLAG in its ``char_flags``."""
+        if isinstance(self._p, _PageRef):
+            raise NotImplementedError("MuPDF's strikeout flag needs a document MuPDF opened")
         flags = pymupdf.TEXTFLAGS_DICT | pymupdf.TEXT_COLLECT_STYLES | pymupdf.TEXT_COLLECT_VECTORS
         return self._p.get_text("dict", flags=flags)
 
@@ -486,6 +493,17 @@ class Doc:
         return getattr(self.lib, "is_repaired", False)
 
     @property
+    def opened_by_pdfium(self):
+        """Whether PDFium and pypdf opened the document (DOCUMENT_LIBRARY "pdfium")."""
+        return isinstance(self.lib, _Opened)
+
+    @property
+    def tree_notes(self):
+        """The warnings the page tree of a document PDFium opened gives (``_document.notes``),
+        or None for a document MuPDF opened."""
+        return self.lib.tree_notes if isinstance(self.lib, _Opened) else None
+
+    @property
     def note(self):
         """What the package's first page-tree walk kept on the document, or None."""
         return getattr(self.lib, NOTE_ATTR, None)
@@ -610,9 +628,75 @@ def doc(obj):
     return obj if isinstance(obj, Doc) else Doc(obj)
 
 
+class _PageRef:
+    """A page of a document PDFium opened (:class:`_Opened`), as :class:`Page` wraps it: its
+    ``parent`` and ``number``; what :class:`Page` reads of it is kept on it, as on a MuPDF page."""
+
+    def __init__(self, parent, number):
+        self.parent, self.number = parent, number
+
+
+class _Opened:
+    """A document PDFium and pypdf opened (:func:`_document.open_pdf`), with what :class:`Doc`
+    reads of a library document: ``page_count``, pages by number, ``is_pdf``, ``metadata``
+    (its format), ``is_encrypted`` (False: one that needs a password does not open),
+    ``is_repaired`` (the file was damaged), ``name`` and ``tree_notes`` (its page tree's
+    warnings). The PDFium side (:class:`_Pdfium`) is kept on it as on a MuPDF document; when some
+    optional content is hidden PDFium reads :func:`_optional_content.visible_copy` instead."""
+
+    is_pdf = True
+    is_encrypted = False
+
+    def __init__(self, opened, name):
+        from . import _optional_content
+        self._count, self.name, self.is_closed = opened.count, name or "", False
+        self.is_repaired, self.tree_notes = opened.repaired, opened.notes
+        self.metadata = {"format": f"PDF {opened.version}" if opened.version else "PDF"}
+        held, reader = None, opened.reader
+        if opened.pdf is not None:
+            copy = None if reader is None else _optional_content.visible_copy(reader)
+            pdf = opened.pdf
+            if copy is not None:
+                import pypdfium2
+                pdf = pypdfium2.PdfDocument(copy)
+                opened.pdf.close()
+            held = _Pdfium(pdf, hidden=copy is not None, reader=reader,
+                           states=None if reader is None else _optional_content.states(reader))
+        setattr(self, _PDFIUM_ATTR, held)
+
+    @property
+    def page_count(self):
+        return self._count
+
+    def load_page(self, pno):
+        if self.is_closed:
+            raise ValueError("document closed")
+        n = self._count
+        if not -n <= pno < n:
+            raise IndexError("page not in document")
+        return _PageRef(self, pno % n)
+
+    __getitem__ = load_page
+
+    def close(self):
+        held = getattr(self, _PDFIUM_ATTR, None)
+        setattr(self, _PDFIUM_ATTR, None)
+        self.is_closed = True
+        if held is not None:
+            for page in (*held.painted.values(), *held.pages.values()):
+                page.close()
+            if held.copies is not None:
+                held.copies.close()
+            held.doc.close()
+
+
 def open_source(source):
-    """A PDF from bytes, an open binary file or a path, as a :class:`Doc`. The library's
-    FileDataError when it cannot open it; it can also read a non-PDF (see ``Doc.is_pdf``)."""
+    """A PDF from bytes, an open binary file or a path, as a :class:`Doc`. With MuPDF, the
+    library's FileDataError when it cannot open it, and it can also read a non-PDF (see
+    ``Doc.is_pdf``); with PDFium (DOCUMENT_LIBRARY), ``_document``'s Unreadable, NeedsPassword or
+    BrokenTree."""
+    if DOCUMENT_LIBRARY == "pdfium":
+        return _open_with_pdfium(source)
     if isinstance(source, (bytes, bytearray)):
         return Doc(pymupdf.open(stream=bytes(source), filetype="pdf"))
     if hasattr(source, "read"):                 # io.BytesIO, open(path, "rb")
@@ -620,9 +704,23 @@ def open_source(source):
     return Doc(pymupdf.open(source))
 
 
+def _open_with_pdfium(source):
+    if TEXT_LIBRARY != "pdfium" or GRAPHICS_LIBRARY != "pdfium":
+        raise RuntimeError('DOCUMENT_LIBRARY "pdfium" needs TEXT_LIBRARY and GRAPHICS_LIBRARY '
+                           '"pdfium"')
+    from . import _document
+    opened = _document.open_pdf(source)
+    name = os.fspath(source) if isinstance(source, (str, os.PathLike)) else getattr(
+        source, "name", None)
+    return Doc(_Opened(opened, name if isinstance(name, str) else None))
+
+
 def open_any(source):
     """A path, or bytes read as a PDF, opened as any format MuPDF reads (the CLI's way), as a
-    :class:`Doc`. The caller closes it."""
+    :class:`Doc`; with PDFium (DOCUMENT_LIBRARY), a PDF only, as :func:`open_source` opens it.
+    The caller closes it."""
+    if DOCUMENT_LIBRARY == "pdfium":
+        return _open_with_pdfium(source)
     if isinstance(source, (bytes, bytearray)):
         return Doc(pymupdf.open(stream=bytes(source), filetype="pdf"))
     return Doc(pymupdf.open(source))
@@ -679,6 +777,8 @@ def markdown(doc):
     """pymupdf4llm's markdown for the whole document (struck spans as ~~text~~). Requires the
     ``[markdown]`` extra; anything pymupdf4llm prints goes to stderr, and calls from several
     threads run one at a time."""
+    if isinstance(doc, _Opened):
+        raise NotImplementedError("pymupdf4llm's markdown needs a document MuPDF opened")
     with _MARKDOWN_LOCK, _stdout_to_stderr():
         try:
             import pymupdf4llm

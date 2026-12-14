@@ -350,10 +350,11 @@ def _cmd_detect_single(args, path):
         doc = _open_document(pdf_source)
         st.detect._open_doc(doc, walk=False)  # the encryption gate and the page count
     except st.EncryptedPdfError as e:
-        doc.close()
+        if doc is not None:                  # PDFium refuses it as it opens it
+            doc.close()
         print(f"error: {e}", file=sys.stderr)
         return 2
-    except RuntimeError as e:                # pymupdf file errors (corrupt/truncated/broken tree)
+    except (RuntimeError, st.InvalidPdfError) as e:   # corrupt/truncated/broken tree
         if doc is not None:
             doc.close()
         print(f"error: cannot open {path}: {e}", file=sys.stderr)

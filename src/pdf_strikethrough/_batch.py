@@ -102,8 +102,12 @@ def _telemetry_line(source, payload):
 def _open_document(source):
     """`source` (a path, or the bytes read from stdin) as a MuPDF document of any format MuPDF
     reads, as the CLI has always opened it: the package's PDF functions take only PDFs, but the
-    CLI sends every file that is not a .docx or an image this way. The caller closes it."""
-    from . import _backend
+    CLI sends every file that is not a .docx or an image this way. The caller closes it. With
+    PDFium opening documents (``_backend.DOCUMENT_LIBRARY``) a PDF only, opened as ``detect_pdf``
+    opens one, so it raises InvalidPdfError or EncryptedPdfError as that does."""
+    from . import _backend, detect
+    if _backend.DOCUMENT_LIBRARY == "pdfium":
+        return detect._open_doc(source, walk=False)[0]
     return _backend.open_any(source)
 
 
