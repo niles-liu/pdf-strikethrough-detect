@@ -103,6 +103,62 @@ def test_word_and_line_breaks(body, words, lines):
     assert len(layer.lines) == lines
 
 
+@pytest.mark.parametrize("x, y, words, lines", [
+    (85.5 - 1 / 64, 700, ["abcd"], 1),        # "ab" ends at 84: just under 0.15 em joins
+    (85.5, 700, ["ab", "cd"], 1),             # exactly 0.15 em: a word break
+    (84.5, 692 + 1 / 64, ["abcd"], 1),        # just under 0.8 em down still joins
+    (84.5, 692, ["ab", "cd"], 2),             # exactly 0.8 em down: a new line
+    (84.5, 708, ["ab", "cd"], 2),             # exactly 0.8 em up: a new line
+    (76, 700, ["ab", "cd"], 2),               # exactly 0.8 em back: a new line
+])
+def test_a_break_comes_at_its_threshold_exactly(x, y, words, lines):
+    # Courier 10 pt: every advance is 6 pt, so each offset here is exact
+    (layer,) = layers(_Pdf().build([bt(72, 700, "(ab) Tj") + bt(x, y, "(cd) Tj")]))
+    assert texts(layer) == words
+    assert len(layer.lines) == lines
+
+
+@pytest.mark.parametrize("code_point, words", [
+    ("0061", ["a", "b"]),                     # below U+0900: a gap breaks the word
+    ("08C7", ["ࣇ", "b"]),
+    ("2013", ["–", "b"]),                # U+2000 to U+20CF too
+    ("20AC", ["€", "b"]),
+    ("200F", ["‏b"]),                    # but U+200F
+    ("0915", ["कb"]),                    # from U+0900 on: no word space
+    ("1E00", ["Ḁb"]),
+    ("221A", ["√b"]),
+    ("4E00", ["一b"]),
+])
+def test_a_gap_breaks_a_word_only_after_a_character_that_takes_a_space(code_point, words):
+    # Courier 'A' read as the code point, then 'b' 0.3 em past its pen end (78)
+    pdf = _Pdf()
+    page = bt(72, 700, "(A) Tj", font="O") + bt(81, 700, "(b) Tj")
+    (layer,) = layers(pdf.build([page], {"O": _overlay_font(pdf, code_point)}))
+    assert texts(layer) == words
+
+
+def test_after_a_character_that_takes_no_space_a_line_still_breaks():
+    # the sign, then the radicand 0.79 em on and 0.69 em down (a hanging radical): one word;
+    # 0.8 em on: a new line
+    for x, y, words, lines in ((85.9, 693.1, ["√3"], 1), (86, 700, ["√", "3"], 2)):
+        pdf = _Pdf()
+        page = bt(72, 700, "(A) Tj", font="O") + bt(x, y, "(3) Tj")
+        (layer,) = layers(pdf.build([page], {"O": _overlay_font(pdf, "221A")}))
+        assert texts(layer) == words
+        assert len(layer.lines) == lines
+
+
+def test_the_last_character_decides_even_when_it_is_a_mark():
+    # KA takes no word space, but a diacritic after it (at its pen end, no advance) does
+    pdf = _Pdf()
+    tu = _tounicode(pdf, [(0x41, "0915"), (0x42, "0301")])
+    font = ("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding "
+            f"/ToUnicode {tu} 0 R >>")
+    page = bt(72, 700, "(A) Tj", font="O") + bt(72, 700, "(B) Tj", font="O") + bt(81, 700, "(b) Tj")
+    (layer,) = layers(pdf.build([page], {"O": font}))
+    assert texts(layer) == ["क́", "b"]
+
+
 def test_gap_in_ems_of_the_new_character():
     # 1.2 pt after a 12 pt "ab": 0.1 em of 12 joins, but 0.2 em of the 6 pt "cd" that follows
     page = bt(72, 700, "[(ab) -100] TJ /C 6 Tf (cd) Tj", size=12)
@@ -389,6 +445,20 @@ def test_surrogate_pair_is_one_character():
     assert texts(layer) == ["\U0001d45a\U0001d45a"]
 
 
+def test_text_after_characters_pdfium_leaves_out_of_its_page_text_stays_in_step():
+    # PDFium's page text, read whole, leaves out U+0093 and U+0094 (Windows' curly quotes, read
+    # as Latin-1 controls); read character by character, each line keeps its own text. (MuPDF
+    # reads these two as the encoding's letters, 'A' and 'B': a known difference.)
+    pdf = _Pdf()
+    tu = _tounicode(pdf, [(0x41, "0093"), (0x42, "0094")])
+    font = ("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding "
+            f"/ToUnicode {tu} 0 R >>")
+    page = (bt(72, 700, "(A) Tj", font="O") + bt(72, 680, "(B) Tj", font="O")
+            + bt(72, 660, "(xyz) Tj") + bt(72, 640, "(end) Tj"))
+    (layer,) = layers(pdf.build([page], {"O": font}))
+    assert texts(layer) == ["\x93", "\x94", "xyz", "end"]
+
+
 def test_invisible_text_has_alpha_zero():
     page = (bt(72, 700, "3 Tr (hidden) Tj 0 Tr") + "q /G0 gs " + bt(72, 680, "(clear) Tj") + "Q\n"
             + bt(72, 660, "(shown) Tj"))
@@ -411,12 +481,10 @@ def test_rawdict_shape():
     assert layer.font_names() == ["Helvetica"]
 
 
-def test_backend_switch_reads_pdfium(monkeypatch, tmp_path):
+def test_the_backend_reads_a_path_with_pdfium(tmp_path):
     path = tmp_path / "t.pdf"
-    path.write_bytes(_Pdf().build([bt(72, 700, "(switched text) Tj", font="H", size=12)]))
-    monkeypatch.setattr(_backend, "TEXT_LIBRARY", "pdfium")
+    path.write_bytes(_Pdf().build([bt(72, 700, "(read text) Tj", font="H", size=12)]))
     with _backend.open_source(str(path)) as doc:
         page = doc[0]
-        assert [w[4] for w in page.words()] == ["switched", "text"]
+        assert [w[4] for w in page.words()] == ["read", "text"]
         assert page.font_names() == ["Helvetica"]
-        assert _backend.small_glyph_heights() is False

@@ -353,7 +353,7 @@ def _text_page(font, size, frac):
                   for t in words]
 
 
-@pytest.mark.parametrize("font, size, frac, dy", [("tiro", 10, 0.35, 4), ("helv", 12, 0.5, 4)])
+@pytest.mark.parametrize("font, size, frac, dy", [("tiro", 12, 0.4, 4), ("helv", 12, 0.5, 4)])
 def test_detect_scanned_image_keeps_the_word_its_line_misses(monkeypatch, font, size, frac, dy):
     gray, words = _text_page(font, size, frac)
     real = scanned.strike_lines

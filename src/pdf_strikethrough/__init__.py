@@ -97,11 +97,9 @@ __all__ = [
 def open_pdf(source) -> Document:
     """Open `source` (a path, bytes, or an open binary file) as a :class:`Document`; one passed in
     comes back as it is. Use it in a ``with`` statement, or ``close()`` it.
-    Raises EncryptedPdfError for password-protected PDFs (routes through the same gate as
-    ``detect_pdf``), and InvalidPdfError for a file that is not a readable PDF, whose page tree
-    cannot be walked, or whose page count changes as it is repaired while the pages load. Loads
-    every page once to check; to read a few pages of an untrusted file, pass it to ``detect_pdf``
-    with ``pages=``. A PyMuPDF document is a TypeError (pass ``doc.tobytes()``)."""
+    Raises EncryptedPdfError for a PDF that needs a password to open (as ``detect_pdf`` does),
+    and InvalidPdfError for a file that is not a readable PDF or whose page tree cannot be
+    walked. A PyMuPDF document is a TypeError (pass ``doc.tobytes()``)."""
     doc, owned = detect._open_doc(source)
     if not owned and isinstance(source, Document):
         return source
@@ -130,10 +128,8 @@ def strikethroughs_in_pdf(source, method="vector") -> "list[StruckWord]":
     try:
         for note in detect._page_tree_notes(doc):
             _warnings.warn(note, stacklevel=2)
-        count = doc.page_count  # a damaged file's page count can change as its pages are read
-        sources, kept = detect._classify(doc, range(count), count)
+        sources, kept = detect._classify(doc, range(doc.page_count))
         scanned_pages = [p for p, source in sources.items() if source == "scanned"]
-        detect._check_page_count(doc, count)
         if scanned_pages:
             shown = ", ".join(str(p) for p in scanned_pages[:10])
             more = "" if len(scanned_pages) <= 10 else f" (+{len(scanned_pages) - 10} more)"

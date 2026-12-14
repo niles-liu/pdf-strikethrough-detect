@@ -1,5 +1,5 @@
-"""A page's drawings, paint order and image boxes read with PDFium (pypdfium2), in the shapes the
-package reads from PyMuPDF: ``get_drawings``, the paint log (``get_bboxlog``), the text trace
+"""A page's drawings, paint order and image boxes read with PDFium (pypdfium2), in the shapes of
+PyMuPDF's calls: ``get_drawings``, the paint log (``get_bboxlog``), the text trace
 (``get_texttrace``) numbered by the same count, and the image boxes (``get_image_info``).
 
 Every rule here was measured on PyMuPDF's output with synthetic pages and checked on the public

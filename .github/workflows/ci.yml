@@ -122,8 +122,8 @@ jobs:
 
   deps-latest:
     # Early warning against upstream churn: install the newest deps INCLUDING pre-releases and run
-    # the suite. PyMuPDF is the one that bit before (the fitz -> pymupdf rename), so bump it --pre
-    # explicitly. Scheduled/manual only: a green PR shouldn't wait on unreleased upstream builds;
+    # the suite. The PDF libraries (pypdfium2, pypdf) are bumped --pre explicitly. Scheduled/manual
+    # only: a green PR shouldn't wait on unreleased upstream builds;
     # a red run here is a heads-up, not a merge blocker.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -138,8 +138,8 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-          pip install --upgrade --pre pymupdf pypdfium2 pypdf numpy scipy pillow onnxruntime
-          pip list | grep -Ei "pymupdf|numpy|scipy|pillow|onnxruntime|pypdf"
+          pip install --upgrade --pre pypdfium2 pypdf numpy scipy pillow onnxruntime
+          pip list | grep -Ei "numpy|scipy|pillow|onnxruntime|pypdf"
       - name: Test
         run: pytest tests/ -q
 
@@ -161,22 +161,18 @@ jobs:
           # here reads pyproject, and --no-deps below means pip never checks them against it.
           # tests/test_dependency_floors.py fails when the two disagree.
           #
-          # pymupdf, pypdfium2 and pypdf are pinned EXACTLY because their floors are patch-level
-          # (pymupdf: 1.26.3-1.26.5 segfault in the flag detector; pypdfium2: 5.15.2 bundles the
-          # PDFium build the text layer's rules were measured on; pypdf: 5.0.0 refuses the
-          # incremental update the optional-content copy is). A "1.26.*" wildcard resolves to the NEWEST
-          # 1.26.x, which is the opposite of what this job exists to test: it never exercised the
-          # declared floor, and while 1.26.5 was the newest of that series it installed a version the
-          # package now forbids -- and passed, because that crash needs a real PDF and CI has no
-          # corpus. The other four floors are minor-level, so a ".*" wildcard is a faithful enough
+          # pypdfium2 and pypdf are pinned EXACTLY because their floors are patch-level (pypdfium2:
+          # 5.15.2 bundles the PDFium build the package's rules were measured on; pypdf: 5.0.0
+          # refuses the incremental update the optional-content copy is). A "5.15.*" wildcard
+          # resolves to the NEWEST 5.15.x, which is the opposite of what this job exists to test.
+          # The other four floors are minor-level, so a ".*" wildcard is a faithful enough
           # reading of them. reportlab writes the tests' PDFs; installed with the floors, so it is
           # one that takes their Pillow.
           pip install "numpy==1.24.*" "pillow==10.1.*" "scipy==1.10.*" \
-                      "onnxruntime==1.18.*" "pymupdf==1.26.6" "pypdfium2==5.15.2" "pypdf==5.0.1" \
-                      "reportlab>=5"
+                      "onnxruntime==1.18.*" "pypdfium2==5.15.2" "pypdf==5.0.1" "reportlab>=5"
           pip install --no-deps -e .
           pip install pytest
-          pip list | grep -Ei "pymupdf|numpy|scipy|pillow|onnxruntime|pypdf"
+          pip list | grep -Ei "numpy|scipy|pillow|onnxruntime|pypdf"
       - name: Test
         run: pytest tests/ -q
 

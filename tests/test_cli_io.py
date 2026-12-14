@@ -72,7 +72,7 @@ def test_a_pdf_warning_is_printed_once(tmp_path):
     data = src.read_bytes()
     src.write_bytes(data[:data.rindex(b"startxref")] + b"startxref\n999999\n%%EOF\n")
     err = _stderr("detect", str(src))
-    assert err.count("MuPDF repaired it to open it") == 1, err
+    assert err.count("was repaired to open it") == 1, err
     assert "warning: the PDF is damaged" in err
 
 

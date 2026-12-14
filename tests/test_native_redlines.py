@@ -392,8 +392,6 @@ def test_strike_after_a_radical_sign_leaves_the_sign_live(gap):
     assert _strikes(_root_of("27", strike=(gap, 0.0))) == [(ROOT + "27", "27", True)]
 
 
-@pytest.mark.xfail(strict=True, reason="the PDFium text layer reads the sign and the radicand"
-                   " 0.19 em after it as two words; MuPDF read one")
 def test_fraction_bar_over_a_hanging_radical_sign_is_not_a_strike():
     # TeX hangs its radical sign from the bar above the radicand, so the sign's origin sits just
     # under a fraction bar over it ('1' over the root of 3): the bar is inside the sign's own band,

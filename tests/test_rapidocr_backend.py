@@ -253,7 +253,7 @@ def test_a_cjk_character_inside_a_word_becomes_a_space():
 
 
 def _han_page():
-    """A 200-dpi RGB render of a Chinese and a Japanese line, set in PyMuPDF's built-in CJK fonts."""
+    """A 200-dpi RGB render of a Chinese and a Japanese line, set in the CJK fonts PyMuPDF named."""
     doc = Doc()
     page = doc.new_page(width=420, height=150)
     page.insert_text((30, 60), "合同双方应当按照约定全面履行义务。", fontsize=16, fontname="china-s")

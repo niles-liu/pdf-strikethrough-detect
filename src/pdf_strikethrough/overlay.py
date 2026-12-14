@@ -1,7 +1,7 @@
 """Render pages with the detected strikes drawn on top: a visual overlay.
 
 For debugging / ScanConfig tuning and for the before/after documentation figure. Full strikes are
-boxed in red, partial strikes in orange. No new dependency (PyMuPDF renders, Pillow draws).
+boxed in red, partial strikes in orange. No new dependency (PDFium renders, Pillow draws).
 
     import pdf_strikethrough as st
     for pg in st.render_overlay("contract.pdf"):        # [{"page", "image", "n_struck"}]
@@ -45,7 +45,7 @@ def render_overlay(source, result=None, *, dpi=150, pages=None,
 
     Returns a list of ``{"page": int, "image": PIL.Image.Image, "n_struck": int}`` in page order.
     """
-    doc, owned = detect._open_doc(source, walk=False)     # only the pages drawn are loaded
+    doc, owned = detect._open_doc(source)
     try:
         if result is None:
             # skip (not raise on) scanned pages with no OCR: a native-only overlay of a mixed doc
@@ -58,12 +58,10 @@ def render_overlay(source, result=None, *, dpi=150, pages=None,
                 by_page.setdefault(w["page"], []).append(w)
         targets = (detect._normalize_pages(pages, doc.page_count) if pages is not None
                    else sorted(by_page))
-        detect._walk_page_tree(doc, targets)
-        count = doc.page_count  # a damaged file's page count can change as its pages are read
         lw = max(1, round(dpi / 100))
         out = []
         for pno in targets:
-            img = _page_image(detect._page(doc, pno, count) if 0 <= pno < count else doc[pno], dpi)
+            img = _page_image(doc[pno], dpi)
             draw = ImageDraw.Draw(img)
             W, H = img.size
             recs = by_page.get(pno, [])
@@ -73,7 +71,6 @@ def render_overlay(source, result=None, *, dpi=150, pages=None,
                 draw.rectangle(box, outline=partial_color if w.get("partial") else full_color,
                                width=lw)
             out.append({"page": pno, "image": img, "n_struck": len(recs)})
-        detect._check_page_count(doc, count)
         return out
     finally:
         if owned:

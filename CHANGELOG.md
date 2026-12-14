@@ -16,6 +16,7 @@ The API breaks. To move from 0.14:
 - Catch `InvalidPdfError` (or `ValueError`) where `except RuntimeError` caught it.
 - To load a `.pt` model, install torch yourself, from PyTorch's CPU index:
   `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+- If your own code imports PyMuPDF, install it yourself: the package no longer depends on it.
 
 ### Added
 - `Document` and `Page`: what `open_pdf()` returns, and its pages. A `Document` has `page_count`,
@@ -37,18 +38,18 @@ The API breaks. To move from 0.14:
 - The `markdown` extra on Python 3.10 no longer accepts pymupdf4llm 1.27.x or 1.28.0: each pins a
   pymupdf_layout release licensed Polyform Noncommercial, not AGPL. Fresh installs already took
   1.28.2, which is unaffected.
-- Internals: every PyMuPDF call now goes through one module, `_backend.py`, so the PDF library can
-  be replaced in one place. Detection output, the public API and the errors raised are unchanged.
-- New required dependency: pypdfium2 5.15.2 or later, for a text reader that will replace
-  PyMuPDF's. pypdfium2 is licensed Apache 2.0 or BSD 3-Clause; the PDFium it bundles is BSD
-  3-Clause with Apache 2.0 parts, and the libraries built into PDFium carry their own licenses,
-  listed in pypdfium2's wheels. The new reader is not used by default yet, so detection output is
-  unchanged.
-- New required dependency: pypdf 5.0.1 or later (BSD 3-Clause), which the new reader uses to find
-  the optional content (layers) a document hides when it opens and leave it out. Not used by
-  default yet either.
+- PDFs are read and rendered with PDFium (through pypdfium2) and pypdf instead of PyMuPDF,
+  following rules measured on PyMuPDF's output.
+- New required dependency: pypdfium2 5.15.2 or later, which reads and renders the pages. pypdfium2
+  is licensed Apache 2.0 or BSD 3-Clause; the PDFium it bundles is BSD 3-Clause with Apache 2.0
+  parts, and the libraries built into PDFium carry their own licenses, listed in pypdfium2's
+  wheels.
+- New required dependency: pypdf 5.0.1 or later (BSD 3-Clause), which walks the page trees, reads
+  the annotations and leaves out the optional content (layers) a document hides when it opens.
 
 ### Removed
+- The PyMuPDF dependency: installing the package no longer installs PyMuPDF, and nothing in it
+  imports PyMuPDF. An installed PyMuPDF is left in place.
 - `method="flag"` (in `strikethroughs_in_pdf`, `detect_pdf`, `page_strikes` and the CLI's
   `--method`) and `native_flag_strikes`; asking for it raises `ValueError` naming what to use. The
   README's 99.8% flag-confirmation figure stays as a result measured with 0.14.2, and

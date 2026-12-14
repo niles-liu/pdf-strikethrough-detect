@@ -19,10 +19,8 @@ def _page(content=BAR, page_extra="", media="[0 0 612 792]", annots=""):
 
 
 @pytest.fixture
-def pdfium(monkeypatch):
+def pdfium():
     """Open a PDF's first page with the backend reading it through PDFium and pypdf."""
-    for switch in ("TEXT_LIBRARY", "GRAPHICS_LIBRARY", "DOCUMENT_LIBRARY"):
-        monkeypatch.setattr(_backend, switch, "pdfium")
     return lambda data: _backend.open_source(data)[0]
 
 

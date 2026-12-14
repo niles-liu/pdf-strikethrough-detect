@@ -237,7 +237,7 @@ def test_malformed_pdf_raises_cleanly(data):
 
 @pytest.mark.filterwarnings("ignore:the PDF is damaged:UserWarning")
 def test_truncated_pdf_handled_cleanly():
-    # pymupdf recovers some truncations and rejects others; either is fine: the armor property is
+    # the package repairs some truncations and rejects others; either is fine: the armor property is
     # a well-formed result OR a catchable error, never a hang / crash.
     good = _strike_pdf_bytes("deleted")
     for frac in (0.2, 0.5, 0.75):

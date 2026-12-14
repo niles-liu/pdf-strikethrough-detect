@@ -10,7 +10,6 @@ and images; pypdf then adds the fonts the content names, transparency, annotatio
 other files, edits to objects and encryption. Reading a page back (its words, a render) goes
 through the package, with PDFium.
 """
-import contextlib
 import io
 import math
 import re
@@ -25,7 +24,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas as rl_canvas
 
-from pdf_strikethrough._backend import Point, Rect
+from pdf_strikethrough._backend import Point, Rect, open_source
 
 __all__ = ["Doc", "Page", "Pixmap", "Point", "Rect", "GRAY", "RGB", "VERA", "X_TOP", "T_TOP",
            "ANNOT_HIDDEN", "ANNOT_NO_VIEW", "has_glyphs", "open_pdf", "rotation", "text_length"]
@@ -144,18 +143,6 @@ def rotation(deg):
     r = math.radians(deg)
     c, s = round(math.cos(r), 7), round(math.sin(r), 7)
     return (c, s, -s, c, 0.0, 0.0)
-
-
-@contextlib.contextmanager
-def _pdfium():
-    """The package's backend reading with PDFium, whatever the test's switches."""
-    from pdf_strikethrough import _backend
-    saved = _backend.TEXT_LIBRARY, _backend.GRAPHICS_LIBRARY, _backend.DOCUMENT_LIBRARY
-    _backend.TEXT_LIBRARY = _backend.GRAPHICS_LIBRARY = _backend.DOCUMENT_LIBRARY = "pdfium"
-    try:
-        yield _backend
-    finally:
-        _backend.TEXT_LIBRARY, _backend.GRAPHICS_LIBRARY, _backend.DOCUMENT_LIBRARY = saved
 
 
 def open_pdf(obj):
@@ -417,7 +404,7 @@ class Page:
         """The page read back by the package: ``"words"`` (PyMuPDF's word tuples) or
         ``"rawdict"``."""
         data = self.parent.tobytes()
-        with _pdfium() as backend, backend.open_source(data) as doc:
+        with open_source(data) as doc:
             page = doc[self.number]
             if kind == "words":
                 return page.words()
@@ -426,13 +413,13 @@ class Page:
             raise ValueError(kind)
 
     def get_drawings(self):
-        with _pdfium() as backend, backend.open_source(self.parent.tobytes()) as doc:
+        with open_source(self.parent.tobytes()) as doc:
             return doc[self.number].drawings()
 
     def get_pixmap(self, dpi=72, colorspace=RGB, clip=None):
         """The page rendered by the package (PDFium at MuPDF's pixmap size); `clip` crops it to
         a rect in page coordinates."""
-        with _pdfium() as backend, backend.open_source(self.parent.tobytes()) as doc:
+        with open_source(self.parent.tobytes()) as doc:
             arr = doc[self.number].render(dpi, colorspace == GRAY)
         if clip is not None:
             s, c = dpi / 72, Rect(clip)

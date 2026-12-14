@@ -18,7 +18,6 @@ import os
 import sys
 
 import gradio as gr
-import pymupdf
 from PIL import Image
 
 import pdf_strikethrough as st
@@ -67,8 +66,8 @@ def _detect(path, is_image):
         if frames > MAX_PAGES:
             raise ValueError(f"the image has {frames} frames; this demo reads at most {MAX_PAGES}")
         return st.detect_image_file(path, ocr=_OCR, scan_config=scan_config)
-    with pymupdf.open(path) as doc:
-        pages = range(min(MAX_PAGES, doc.page_count))
+    with st.open_pdf(path) as doc:
+        pages = range(min(MAX_PAGES, len(doc)))
     return st.detect_pdf(path, ocr=_OCR, scan_config=scan_config, on_missing_ocr="skip",
                          pages=pages)
 

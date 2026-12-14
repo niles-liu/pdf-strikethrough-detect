@@ -10,7 +10,7 @@ updates:
       actions:
         patterns: ["*"]
 
-  # Bump the pinned floors in pyproject.toml (numpy / pymupdf / onnxruntime / extras).
+  # Bump the pinned floors in pyproject.toml (numpy / pypdfium2 / onnxruntime / extras).
   - package-ecosystem: pip
     directory: /
     schedule:

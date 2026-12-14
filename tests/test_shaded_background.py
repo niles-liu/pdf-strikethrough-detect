@@ -170,7 +170,7 @@ def _page_with_band(ground_rgb, h=400, w=600):
     ((0, 255, 255), 228), ((211, 211, 211), 211),
 ])
 def test_to_gray_u8_matches_pymupdf_csgray(rgb, csgray):
-    """The image path must agree with the PDF path, which renders through PyMuPDF's csGRAY. A
+    """The image path must agree with the PDF path, which renders gray as PyMuPDF's csGRAY does. A
     channel mean put a yellow highlighter at 170 against csGRAY's 248, so the same highlighted page
     was readable through detect_pdf and solid ink through an RGB array."""
     from pdf_strikethrough.lines import to_gray_u8

@@ -185,13 +185,11 @@ def test_a_shading_pattern_fill_reads_as_a_white_fill():
     assert d["fill"] == (1, 1, 1)
 
 
-def test_the_backend_switch_reads_the_page_through_pdfium(monkeypatch):
-    """A struck word reads through PDFium as through MuPDF (pinned), paint order included."""
+def test_a_struck_word_reads_with_its_paint_order():
+    """A struck word reads as PyMuPDF read it (pinned), paint order included."""
     content = ("BT /H 12 Tf 100 700 Td (Struck) Tj ET 1 0 0 RG 99 704 m 140 704 l S "
                "1 g 98 640 50 30 re f BT /H 12 Tf 100 650 Td (Covered) Tj ET")
     data = _Pdf().build([content])
-    for switch in ("TEXT_LIBRARY", "GRAPHICS_LIBRARY", "DOCUMENT_LIBRARY"):
-        monkeypatch.setattr(_backend, switch, "pdfium")
     page = _backend.open_source(data)[0]
     assert [(r["text"], r["coverage"]) for r in native.page_strikes(page, 0)] == [("Struck", 1.0)]
     assert page.has_drawings()
@@ -321,9 +319,9 @@ def test_annotations_in_a_rotated_and_cropped_page_read_like_its_content():
     assert words["free"] == (52, 79.25, 69.23, 92.99)
 
 
-def test_the_backend_reads_annotations_as_mupdf_paints_them(monkeypatch):
-    """The annotated page reads through PDFium as through MuPDF (pinned): a struck word under a
-    StrikeOut's appearance, a NoView one and a Link's appearance left out, widgets painted last."""
+def test_the_backend_reads_annotations_as_mupdf_paints_them():
+    """The annotated page reads as PyMuPDF read it (pinned): a struck word under a StrikeOut's
+    appearance, a NoView one and a Link's appearance left out, widgets painted last."""
     content = PAGE_TEXT + " BT /H 12 Tf 100 600 Td (struck words) Tj ET"
 
     def strike(x0, x1, y=600, **kw):     # a red line 4 pt up, across the box
@@ -336,8 +334,6 @@ def test_the_backend_reads_annotations_as_mupdf_paints_them(monkeypatch):
                        strike(100, 150, y=700, flags=4 | 32),        # NoView, over 'page text'
                        {**strike(140, 200), "sub": "Link"}],         # a Link's, over 'words'
                       content=content)
-    for switch in ("TEXT_LIBRARY", "GRAPHICS_LIBRARY", "DOCUMENT_LIBRARY"):
-        monkeypatch.setattr(_backend, switch, "pdfium")
     page = _backend.open_source(data)[0]
     seen = ([k for k, _ in page.paint_log()], [w[4] for w in page.words()],
             [(r["text"], r["coverage"]) for r in native.page_strikes(page, 0)])

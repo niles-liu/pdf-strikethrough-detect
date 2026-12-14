@@ -1,7 +1,6 @@
 """A page's StrikeOut annotations (`_annots`, read with pypdf) and its geometry
-(`_graphics.frame`, `page_rect`, `to_frame`) as `_backend.Page` gives them with
-GRAPHICS_LIBRARY "pdfium": PyMuPDF's values, measured on synthetic pages, pinned here on small
-PDFs written byte by byte."""
+(`_graphics.frame`, `page_rect`, `to_frame`) as `_backend.Page` gives them: PyMuPDF's values,
+measured on synthetic pages, pinned here on small PDFs written byte by byte."""
 import pypdfium2 as pdfium
 import pytest
 from test_graphics import _annotated
@@ -20,10 +19,8 @@ def _strike(extra="", flags=4, rect=(100, 600, 260, 712)):
 
 
 @pytest.fixture
-def pdfium_page(monkeypatch):
+def pdfium_page():
     """Open a PDF's first page with the backend reading it through PDFium and pypdf."""
-    for switch in ("TEXT_LIBRARY", "GRAPHICS_LIBRARY", "DOCUMENT_LIBRARY"):
-        monkeypatch.setattr(_backend, switch, "pdfium")
     return lambda data: _backend.open_source(data)[0]
 
 

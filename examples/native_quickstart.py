@@ -5,25 +5,18 @@ native detector on it and prints the struck words, the surviving clean text, and
 
     python examples/native_quickstart.py
 
-Only needs the base install (pymupdf ships with the package).
+Only needs the base install (the sample PDF is written with pypdfium2, which ships with the
+package).
 """
-import pymupdf
-
 import pdf_strikethrough as st
+
+from _redline import redline_pdf
 
 
 def build_redline_pdf() -> bytes:
     """A one-page PDF: 'The quick brown fox jumps over the lazy dog' with 'brown' and 'lazy' struck
     through with vector lines, exactly what a redline/track-changes export produces."""
-    doc = pymupdf.open()
-    page = doc.new_page(width=595, height=842)
-    page.insert_text((72, 120), "The quick brown fox jumps over the lazy dog", fontsize=14)
-    boxes = {w[4]: pymupdf.Rect(w[:4]) for w in page.get_text("words")}
-    for word in ("brown", "lazy"):
-        r = boxes[word]
-        ymid = (r.y0 + r.y1) / 2
-        page.draw_line(pymupdf.Point(r.x0, ymid), pymupdf.Point(r.x1, ymid), width=1.0)
-    return doc.tobytes()
+    return redline_pdf("The quick brown fox jumps over the lazy dog", struck=("brown", "lazy"))
 
 
 def main() -> None:

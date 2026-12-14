@@ -9,9 +9,10 @@ layer), then runs the geometry -> OCR -> CNN pipeline on it and prints the struc
 Needs the [rapidocr] extra (a free, pip-only OCR backend). The detection geometry + CNN are
 OCR-independent; OCR only supplies the word boxes to attribute strikes to.
 """
+import io
 import sys
 
-import pymupdf
+from PIL import Image
 
 import pdf_strikethrough as st
 from pdf_strikethrough.scanned import ScanConfig
@@ -20,15 +21,13 @@ from native_quickstart import build_redline_pdf
 
 
 def rasterize_to_scan(pdf_bytes: bytes, dpi: int = 200) -> bytes:
-    """Render each page to an image and place it on a fresh page with NO text layer, i.e. what a
-    flatbed scan of a printed redline looks like to the detector."""
-    src = pymupdf.open(stream=pdf_bytes, filetype="pdf")
-    out = pymupdf.open()
-    for page in src:
-        pix = page.get_pixmap(dpi=dpi)
-        scan = out.new_page(width=page.rect.width, height=page.rect.height)
-        scan.insert_image(scan.rect, pixmap=pix)
-    return out.tobytes()
+    """Render each page to a grayscale image and write the images as a PDF of their own, with
+    NO text layer: what a flatbed scan of a printed redline looks like to the detector."""
+    with st.open_pdf(pdf_bytes) as doc:
+        images = [Image.fromarray(st.render_page_gray(page, dpi)) for page in doc]
+    out = io.BytesIO()
+    images[0].save(out, "PDF", resolution=dpi, save_all=True, append_images=images[1:])
+    return out.getvalue()
 
 
 def main() -> int:

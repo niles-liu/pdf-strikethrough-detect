@@ -246,7 +246,7 @@ def test_the_copy_reads_a_file_path(tmp_path):
     assert _optional_content.visible_copy(str(path)) == _optional_content.visible_copy(data)
 
 
-def test_the_backend_leaves_hidden_content_out_as_mupdf_does(monkeypatch):
+def test_the_backend_leaves_hidden_content_out_as_mupdf_does():
     """PDFium reads as MuPDF does (pinned) a page with a hidden section, a hidden form, a hidden
     image, a hidden annotation and an annotation whose appearance has a hidden section."""
     doc = _Layered()
@@ -259,8 +259,6 @@ def test_the_backend_leaves_hidden_content_out_as_mupdf_does(monkeypatch):
                "q 50 0 0 50 300 100 cm /I1 Do Q")
     data = doc.build(content, d="/OFF [{g0}]", page_extra=f"/Annots [{' '.join(annots)}]",
                      xobjects=f"/F0 {form} /I0 {doc.image('{g0}')} /I1 {doc.image('{g1}')}")
-    for switch in ("TEXT_LIBRARY", "GRAPHICS_LIBRARY", "DOCUMENT_LIBRARY"):
-        monkeypatch.setattr(_backend, switch, "pdfium")
     page = _backend.open_source(data)[0]
     seen = ([k for k, _ in page.paint_log()], [w[4] for w in page.words()],
             [tuple(round(v) for v in b) for b in page.image_boxes()], len(page.drawings()))
