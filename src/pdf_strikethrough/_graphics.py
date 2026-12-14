@@ -209,10 +209,11 @@ def render(page, fr, dpi, gray):
         buf = ctypes.cast(R.FPDFBitmap_GetBuffer(bitmap),
                           ctypes.POINTER(ctypes.c_ubyte * (stride * h))).contents
         bgrx = np.frombuffer(buf, np.uint8).reshape(h, stride)[:, :w * 4].reshape(h, w, 4)
-        rgb = bgrx[..., 2::-1].copy()
+        # gray straight from the bitmap's channels (no RGB copy); read before the bitmap goes
+        return (_gray_of(bgrx[..., 2], bgrx[..., 1], bgrx[..., 0]) if gray
+                else bgrx[..., 2::-1].copy())
     finally:
         R.FPDFBitmap_Destroy(bitmap)
-    return _gray(rgb) if gray else rgb
 
 
 # sRGB's colorants' luminance against a D50 white, as MuPDF's gray render weighs them (measured)
@@ -225,8 +226,13 @@ def _gray(rgb):
     keeps its value. Measured: on scanned pages, the same as MuPDF's gray but for one level on a
     few percent of the colored pixels (MuPDF's color management works from tables); on flat fills
     within one level."""
+    return _gray_of(rgb[..., 0], rgb[..., 1], rgb[..., 2])
+
+
+def _gray_of(r, g, b):
+    """:func:`_gray` of the RGB image whose channels are the (H, W) arrays `r`, `g`, `b` (views
+    are fine): a new uint8 array."""
     import numpy as np
-    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     out = r.copy()
     colored = (r != g) | (g != b)
     if colored.any():

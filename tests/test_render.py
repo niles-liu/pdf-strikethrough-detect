@@ -99,6 +99,8 @@ def test_an_image_drawn_pixel_for_pixel_renders_as_mupdf_does(pdfium):
     got = page.render(72, True).astype(int)
     assert (got[:20, :60] == px[:20, :, 0]).all() and (got[40:] == 255).all()
     assert np.abs(got[:40, :60] - _graphics._gray(px).astype(int)).max() <= 1
+    # read from the bitmap's own channels, the gray render is exactly `_gray` of the RGB one
+    assert (page.render(72, True) == _graphics._gray(page.render(72, False))).all()
 
 
 def test_render_draws_annotations_as_mupdf_paints_them(pdfium):
