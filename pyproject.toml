@@ -48,6 +48,10 @@ dependencies = [
     # the text layer (_textlayer.py), to replace PyMuPDF's text side: 5.15.2 bundles the PDFium
     # build (159.0.8149) its rules were measured on.
     "pypdfium2>=5.15.2",
+    # optional content (_optional_content.py): the copy is an incremental update of the document
+    # pypdf read, which 5.0.0 refuses (PdfWriter(reader, incremental=True)); 5.0.1 is the first
+    # that writes it.
+    "pypdf>=5.0.1",
 ]
 
 [project.optional-dependencies]

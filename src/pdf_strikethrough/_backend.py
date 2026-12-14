@@ -18,11 +18,17 @@ from typing import NamedTuple
 import pymupdf
 
 # Which library reads the text side (words, rawdict, dict, font names): "mupdf", or "pdfium"
-# for the pypdfium2 text layer in _textlayer.py while the two are compared. The text trace and
-# everything else stay MuPDF's.
+# for the pypdfium2 text layer in _textlayer.py while the two are compared.
 TEXT_LIBRARY = "mupdf"
+# Which library reads what the page paints (drawings, the paint log, the text trace, image
+# boxes), renders it, gives its geometry (rect, to_page_frame) and reads its annotations:
+# "mupdf", or "pdfium" for _graphics.py and _annots.py (pypdf; the text trace comes from the
+# PDFium text layer, whichever library reads the text).
+GRAPHICS_LIBRARY = "mupdf"
 _PDFIUM_ATTR = "_pdf_strikethrough_pdfium"     # the PDFium document kept on a MuPDF document
 _LAYER_ATTR = "_pdf_strikethrough_text"        # the text layer kept on a MuPDF page
+_GRAPHICS_ATTR = "_pdf_strikethrough_graphics"  # the PDFium graphics kept on a MuPDF page
+_FRAME_ATTR = "_pdf_strikethrough_frame"        # the PDFium page frame kept on a MuPDF page
 
 
 class Point(NamedTuple):
@@ -125,6 +131,22 @@ def _plain(v):
     return v
 
 
+class _Pdfium:
+    """The PDFium side of one MuPDF document: its PDFium document (``doc``), the pages loaded
+    from it (``pages``) and those as MuPDF paints them (``painted``), all by page number, the
+    document holding the copies of pages with annotations flattened in (``copies``, made on
+    first need), whether ``doc`` is a copy with hidden optional content marked (``hidden``:
+    :func:`_optional_content.visible_copy`), pypdf's reader of the original (``reader``, None
+    when pypdf cannot read it) and its optional content's states (``states``, None without
+    any)."""
+
+    __slots__ = ("doc", "pages", "painted", "copies", "hidden", "reader", "states")
+
+    def __init__(self, doc, hidden=False, reader=None, states=None):
+        self.doc, self.pages, self.painted, self.copies = doc, {}, {}, None
+        self.hidden, self.reader, self.states = hidden, reader, states
+
+
 # One character pass at a time while PyMuPDF's process-wide quad-corrections switch is flipped.
 _QUAD_LOCK = threading.Lock()
 
@@ -148,43 +170,115 @@ class Page:
     @property
     def rect(self):
         """The page's box as it displays (its rotation applied)."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            from . import _graphics
+            return Rect(*_graphics.page_rect(self._frame()))
         r = self._p.rect
         return Rect(r.x0, r.y0, r.x1, r.y1)
+
+    def _frame(self):
+        """:func:`_graphics.frame` of this page, read once per page object."""
+        fr = getattr(self._p, _FRAME_ATTR, None)
+        if fr is None:
+            from . import _graphics
+            fr = _graphics.frame(self._pdfium_page())
+            setattr(self._p, _FRAME_ATTR, fr)
+        return fr
 
     def to_page_frame(self, x0, y0, x1, y1):
         """An unrotated-space box (the frame text and drawings come in) as a Rect in the page's
         displayed (rotated) frame, normalized."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            from . import _graphics
+            return Rect(*_graphics.to_frame(self._frame(), x0, y0, x1, y1))
         r = pymupdf.Rect(x0, y0, x1, y1) * self._p.rotation_matrix
         r.normalize()
         return Rect(r.x0, r.y0, r.x1, r.y1)
 
+    def _pdfium(self):
+        """The PDFium side of this page's document (:class:`_Pdfium`), opened once per MuPDF
+        document: from its file, or from MuPDF's own copy of it (its bytes, or a PDF made from
+        another format) when it has no file, was changed in memory or was repaired on opening,
+        so both read the same pages. When some optional content is hidden, the copy
+        :func:`_optional_content.visible_copy` writes of it instead."""
+        lib = self._p.parent
+        held = getattr(lib, _PDFIUM_ATTR, None)
+        if held is None:
+            from . import _optional_content, _textlayer
+            name = getattr(lib, "name", "") or ""
+            if not lib.is_pdf:
+                source = lib.convert_to_pdf()
+            elif name and os.path.isfile(name) and not (lib.is_dirty or lib.is_repaired):
+                source = name
+            else:
+                source = lib.tobytes()
+            reader = _optional_content.open_reader(source)
+            copy = None if reader is None else _optional_content.visible_copy(reader)
+            held = _Pdfium(_textlayer.open_document(source if copy is None else copy),
+                           hidden=copy is not None, reader=reader,
+                           states=None if reader is None else _optional_content.states(reader))
+            setattr(lib, _PDFIUM_ATTR, held)
+        return held
+
+    def _pdfium_page(self):
+        """This page in PDFium, loaded once."""
+        held, pno = self._pdfium(), self._p.number
+        if pno not in held.pages:
+            held.pages[pno] = held.doc[pno]
+        return held.pages[pno]
+
+    def _painted_page(self):
+        """This page in PDFium as MuPDF paints it, read once: when MuPDF paints any of its
+        annotations, a copy with their appearances flattened into its content
+        (:func:`_graphics.flattened`), else the page itself; without the objects in hidden
+        optional content (:func:`_optional_content.drop_hidden`). Text and graphics are read
+        from it."""
+        held, pno = self._pdfium(), self._p.number
+        if pno not in held.painted:
+            from . import _graphics
+            page, copy = self._pdfium_page(), None
+            if _graphics.paints_annotations(page):
+                if held.copies is None:
+                    held.copies = _graphics.new_document()
+                copy = _graphics.flattened(page, pno, held.copies)
+            painted = page if copy is None else copy
+            if held.hidden:
+                from . import _optional_content
+                _optional_content.drop_hidden(painted.raw)
+            held.painted[pno] = painted
+        return held.painted[pno]
+
     def _layer(self):
-        """This page's PDFium text layer, read once per page object: the PDFium document is
-        opened once per MuPDF document, from its file, or from MuPDF's own copy of it (its bytes,
-        or a PDF made from another format) when it has no file, was changed in memory or was
-        repaired on opening, so both read the same pages."""
+        """This page's PDFium text layer, read once per page object."""
         layer = getattr(self._p, _LAYER_ATTR, None)
         if layer is None:
             from . import _textlayer
-            lib = self._p.parent
-            held = getattr(lib, _PDFIUM_ATTR, None)
-            if held is None:
-                name = getattr(lib, "name", "") or ""
-                if not lib.is_pdf:
-                    source = lib.convert_to_pdf()
-                elif name and os.path.isfile(name) and not (lib.is_dirty or lib.is_repaired):
-                    source = name
-                else:
-                    source = lib.tobytes()
-                held = (_textlayer.open_document(source), {})
-                setattr(lib, _PDFIUM_ATTR, held)
-            pdoc, pages = held
-            pno = self._p.number
-            if pno not in pages:
-                pages[pno] = pdoc[pno]
-            layer = _textlayer.TextLayer(pages[pno])
+            layer = _textlayer.TextLayer(self._painted_page())
             setattr(self._p, _LAYER_ATTR, layer)
         return layer
+
+    def _graphics(self):
+        """What this page paints, read with PDFium once per page object."""
+        graphics = getattr(self._p, _GRAPHICS_ATTR, None)
+        if graphics is None:
+            from . import _graphics
+            graphics = _graphics.PageGraphics(self._painted_page())
+            setattr(self._p, _GRAPHICS_ATTR, graphics)
+        return graphics
+
+    def is_live(self):
+        """Whether this page object still belongs to its document: PyMuPDF cuts every page
+        object loose when pages are added, deleted or moved."""
+        return self._p.parent is not None
+
+    def reads_held(self):
+        """How much this page object keeps of what it read with PDFium (its text layer and its
+        graphics), as a count of characters and paint operations: 0 when it keeps nothing, as
+        with MuPDF reading it. What keeping the object costs (about 500 bytes each)."""
+        layer = getattr(self._p, _LAYER_ATTR, None)
+        graphics = getattr(self._p, _GRAPHICS_ATTR, None)
+        return ((0 if layer is None else sum(map(len, layer.lines)))
+                + (0 if graphics is None else len(graphics.log)))
 
     def words(self):
         """``get_text("words")``: ``(x0, y0, x1, y1, text, block, line, word)`` per word."""
@@ -232,6 +326,8 @@ class Page:
     def drawings(self):
         """``get_drawings()``: one dict per path, its ``rect`` a Rect and its ``items`` tuples of
         Point, Rect and Quad."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            return list(self._graphics().drawings)
         out = []
         for d in self._p.get_drawings():
             d = dict(d)
@@ -244,19 +340,29 @@ class Page:
 
     def has_drawings(self):
         """Whether the page draws any path."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            return bool(self._graphics().drawings)
         return bool(self._p.get_drawings())
 
     def image_boxes(self):
         """The box of each image the page draws, in unrotated space."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            return list(self._graphics().images)
         return [info["bbox"] for info in self._p.get_image_info()]
 
     def pixmap_size(self, zoom):
         """``(width, height)`` in pixels of the page rendered at `zoom` (pixels per point)."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            from . import _graphics
+            return _graphics.pixmap_size(self._frame(), zoom)
         box = (self._p.rect * pymupdf.Matrix(zoom, zoom)).irect
         return box.width, box.height
 
     def render(self, dpi, gray):
         """The page rendered at `dpi` as a uint8 numpy array: (H, W) gray, or (H, W, 3) RGB."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            from . import _graphics
+            return _graphics.render(self._painted_page(), self._frame(), dpi, gray)
         import numpy as np
         pix = self._p.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY if gray else pymupdf.csRGB)
         a = np.frombuffer(pix.samples, dtype=np.uint8)
@@ -264,16 +370,29 @@ class Page:
 
     def paint_log(self):
         """``get_bboxlog()``: ``(kind, (x0, y0, x1, y1))`` per paint operation, in order."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            return list(self._graphics().log)
         return self._p.get_bboxlog()
 
     def text_trace(self):
         """``get_texttrace()``: one dict per text span, numbered (``seqno``) as the paint log
         counts."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            return self._graphics().text_trace(self._layer())
         return self._p.get_texttrace()
 
     def annotations(self, kind):
         """The page's annotations of this subtype (``"StrikeOut"``) as :class:`Annot`; one whose
         subtype cannot be read is left out."""
+        if GRAPHICS_LIBRARY == "pdfium":
+            from . import _annots, _textlayer
+            held = self._pdfium()
+            if held.reader is None:
+                return []
+            page = self._pdfium_page()
+            box, turns = _textlayer.page_box(page), self._frame()[2]
+            return [Annot(h, v, None if r is None else Rect(*r), i, c) for h, v, r, i, c
+                    in _annots.read(held.reader, self._p.number, box, turns, kind, held.states)]
         hide = pymupdf.PDF_ANNOT_IS_HIDDEN | pymupdf.PDF_ANNOT_IS_NO_VIEW
         out = []
         for a in self._p.annots():

@@ -118,8 +118,8 @@ def strikethroughs_in_pdf(source, method="vector") -> "list[StruckWord]":
         for note in detect._page_tree_notes(doc):
             _warnings.warn(note, stacklevel=2)
         count = doc.page_count  # a damaged file's page count can change as its pages are read
-        scanned_pages = [p for p in range(count)
-                         if detect.classify_page_source(detect._page(doc, p, count)) == "scanned"]
+        sources, kept = detect._classify(doc, range(count), count)
+        scanned_pages = [p for p, source in sources.items() if source == "scanned"]
         detect._check_page_count(doc, count)
         if scanned_pages:
             shown = ", ".join(str(p) for p in scanned_pages[:10])
@@ -129,7 +129,7 @@ def strikethroughs_in_pdf(source, method="vector") -> "list[StruckWord]":
                 f"[{shown}{more}]: vector detection cannot see strikes on a scan and reports "
                 f"nothing for them. Use detect_pdf(source, ocr=rapidocr_backend()) for scanned "
                 f"pages.", stacklevel=2)
-        return native.native_doc_strikes(doc, method)
+        return native.native_doc_strikes(doc, method, _kept=kept)
     finally:
         if not hasattr(source, "page_count"):
             doc.close()

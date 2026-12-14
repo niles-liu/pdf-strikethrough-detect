@@ -35,23 +35,28 @@ class _Pdf:
                         f"/FontBBox [-200 {desc} 1000 {max(asc, 1)}] /ItalicAngle 0 /Ascent {asc} "
                         f"/Descent {desc} /CapHeight 700 /StemV {stem} >>")
 
-    def build(self, pages, fonts=None, gstates="", xobjects=""):
-        """`pages`: content strings, or (content, page dict extras) pairs."""
+    def build(self, pages, fonts=None, gstates="", xobjects="", pages_extra="",
+              media="[0 0 612 792]", props="", catalog=""):
+        """`pages`: content strings, or (content, page dict extras) pairs; `pages_extra` goes in
+        the /Pages node; `media` is each page's /MediaBox (None: none of its own); `props` the
+        resources' /Properties entries; `catalog` extra catalog entries."""
         fonts = {**FONTS, **(fonts or {})}
         fids = {k: v if isinstance(v, int) else self.add(v) for k, v in fonts.items()}
         res = ("<< /Font << " + " ".join(f"/{k} {v} 0 R" for k, v in fids.items()) + " >> "
                + (f"/ExtGState << {gstates} >> " if gstates else "")
-               + (f"/XObject << {xobjects} >> " if xobjects else "") + ">>")
+               + (f"/XObject << {xobjects} >> " if xobjects else "")
+               + (f"/Properties << {props} >> " if props else "") + ">>")
         pages_id = len(self.objs) + 1 + 2 * len(pages)
         kids = []
         for p in pages:
             content, extra = (p, "") if isinstance(p, str) else p
             c = self.stream(content)
-            kids.append(self.add(f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 612 792] "
+            box = f"/MediaBox {media} " if media else ""
+            kids.append(self.add(f"<< /Type /Page /Parent {pages_id} 0 R {box}"
                                  f"{extra} /Resources {res} /Contents {c} 0 R >>"))
         assert self.add(f"<< /Type /Pages /Count {len(kids)} /Kids ["
-                        + " ".join(f"{k} 0 R" for k in kids) + "] >>") == pages_id
-        root = self.add(f"<< /Type /Catalog /Pages {pages_id} 0 R >>")
+                        + " ".join(f"{k} 0 R" for k in kids) + f"] {pages_extra}>>") == pages_id
+        root = self.add(f"<< /Type /Catalog /Pages {pages_id} 0 R {catalog}>>")
         out = bytearray(b"%PDF-1.7\n")
         offs = []
         for i, body in enumerate(self.objs, 1):
@@ -217,6 +222,30 @@ def test_rotated_page_reads_unrotated():
              for layer in layers(_Pdf().build([bt(72, 700, "(Rotated) Tj"),
                                                (bt(72, 700, "(Rotated) Tj"), "/Rotate 90")]))]
     assert words[0] == words[1]
+
+
+@pytest.mark.parametrize("page_extra, pages_extra, media", [
+    ("/CropBox [30 40 580 760]", "", "[0 0 612 792]"),              # on the page
+    ("", "/CropBox [30 40 580 760]", "[0 0 612 792]"),              # inherited
+    ("", "/MediaBox [0 0 612 792] /CropBox [30 40 580 760] /Rotate 90", None),
+    ("/CropBox [580 760 30 40]", "", "[0 0 612 792]"),              # corners swapped
+    ("/CropBox [30 40 580 760]", "/MediaBox [0 0 595 842]", None),  # media box inherited
+])
+def test_coordinates_start_at_the_crop_box_wherever_it_is_set(page_extra, pages_extra, media):
+    """MuPDF measures from the crop box cut to the media box, either one inherited from the page
+    tree; pypdfium2's get_cropbox reads only the page's own (else US Letter)."""
+    data = _Pdf().build([(bt(100, 700, "(page) Tj", font="H", size=12), page_extra)],
+                        pages_extra=pages_extra, media=media)
+    (layer,) = layers(data)
+    assert [round(v, 2) for v in layer.words()[0][:4]] == [70, 47.1, 96.69, 63.59]
+
+
+def test_the_crop_box_is_cut_to_the_media_box():
+    data = _Pdf().build([(bt(100, 700, "(page) Tj", font="H", size=12),
+                          "/CropBox [-50 -60 580 900]")])
+    assert _textlayer.page_box(pdfium.PdfDocument(data)[0]) == (0, 0, 580, 792)
+    (layer,) = layers(data)
+    assert [round(v, 2) for v in layer.words()[0][:4]] == [100, 79.1, 126.69, 95.59]
 
 
 def _box(layer, i=0):

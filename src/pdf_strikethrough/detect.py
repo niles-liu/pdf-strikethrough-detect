@@ -177,10 +177,38 @@ def _check_page_count(doc, count, repaired=False):
                               "pages when MuPDF repaired the damaged file while reading it")
 
 
-def _page(doc, pno, count, repaired=False):
-    """``doc[pno]`` as a backend Page, after :func:`_check_page_count`."""
+def _page(doc, pno, count, repaired=False, kept=None):
+    """``doc[pno]`` as a backend Page, after :func:`_check_page_count`; the page `kept` holds for
+    `pno` instead (taken out of it), when it holds one (:func:`_classify`) that is still live (a
+    caller that adds, deletes or moves pages leaves none live: `kept` is emptied then)."""
     _check_page_count(doc, count, repaired)
+    if kept and pno in kept:
+        page = kept.pop(pno)
+        if page.is_live():
+            return page
+        kept.clear()
     return _backend.doc(doc)[pno]
+
+
+# What the classify pass's pages keep of their PDFium reads, in characters and paint operations
+# (Page.reads_held, about 500 bytes each): the pages the next pass would read again are kept for it
+# while their total stays within this, so it reads them once (about 120 MB). With MuPDF reading
+# the pages none are kept.
+_KEEP_READS = 250_000
+
+
+def _classify(doc, page_indices, count, keep=lambda source: True):
+    """``({page: source}, kept)``: :func:`classify_page_source` of each of `page_indices`, and the
+    backend pages it read whose source `keep` takes, by page, in page order while what they hold
+    stays within _KEEP_READS (a page that would pass it is skipped), for :func:`_page`."""
+    sources, kept, room = {}, {}, _KEEP_READS
+    for p in page_indices:
+        page = _page(doc, p, count)
+        sources[p] = classify_page_source(page)
+        held = page.reads_held()
+        if 0 < held <= room and keep(sources[p]):
+            kept[p], room = page, room - held
+    return sources, kept
 
 
 _TREE_ERRORS = _backend.TREE_ERRORS
@@ -1434,7 +1462,8 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
         count = doc.page_count  # a damaged file's page count can change as its pages are read
         if wbp is not None:
             _check_words_by_page(wbp, doc.page_count)
-        sources = {p: classify_page_source(_page(doc, p, count)) for p in page_indices}
+        # the loop reads the native pages again (a scanned one only when no words cover it)
+        sources, kept = _classify(doc, page_indices, count, keep=lambda s: s == "native")
         _check_page_count(doc, count)
         if max_mpix is not None:
             mpix = sum(_render_mpix(doc[p], dpi) for p in page_indices if sources[p] == "scanned")
@@ -1459,7 +1488,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
         page_md, page_clean, passages, garbled, pw = [], [], [], [], []
         total = len(page_indices)
         for done, pno in enumerate(page_indices, start=1):
-            page = _page(doc, pno, count, repaired)     # a progress callback can add pages
+            page = _page(doc, pno, count, repaired, kept)  # a progress callback can add pages
             recs, seq, garb = [], [], []
             # on native pages, the detectors that read U+0336 overlays ('vector', 'both') also
             # drop from clean_text the overlaid characters a record's one span leaves out
