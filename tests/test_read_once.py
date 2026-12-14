@@ -85,12 +85,3 @@ def test_classify_keeps_only_what_it_is_asked_to(builds):
     assert sorted(kept) == [0, 2]
     page = detect._page(doc, 2, 4, kept=kept)
     assert page is not None and sorted(kept) == [0]
-
-
-def test_a_page_the_caller_adds_drops_what_was_kept(builds):
-    # PyMuPDF cuts every page object loose when a page is added: the kept ones are not used
-    doc = pymupdf.open(stream=_doc(), filetype="pdf")
-    res = ps.detect_pdf(doc, progress=lambda done, *_: doc.new_page() if done == 1 else None)
-    assert res["page_sources"] == ["native"] * 4 and res["page_count"] == 5
-    assert _struck(res) == [(k, f"page{k}") for k in range(4)]
-    assert builds == {"layer": 7, "graphics": 7}       # pages 1 to 3 read again

@@ -23,17 +23,17 @@ Text can also be struck in the text layer itself, as online strikethrough genera
 character followed by U+0336 COMBINING LONG STROKE OVERLAY (``o̶f̶``). The vector detector reads
 that too: every character an overlay follows is struck. The overlay characters are strike marks,
 not text, so its record drops those on the characters it reports (``text`` is ``of``, its
-``char_span`` indexes that); 'flag' and 'annot' don't read them and leave the text as it is. Only
+``char_span`` indexes that); 'annot' doesn't read them and leaves the text as it is. Only
 U+0336 is read: the other overlays (U+0334, the short U+0335 and U+0337, and U+0338, the slash
 of a decomposed ≠) are left as they are.
 
 All output bbox_frac values are fractions of the ROTATED (as-rendered) page, so they map
-directly onto ``page.get_pixmap()`` output; detection itself runs in MuPDF's unrotated text
-space, where strikes over upright text stay horizontal regardless of /Rotate.
+directly onto ``render_page_gray()`` output; detection itself runs in the unrotated text space,
+where strikes over upright text stay horizontal regardless of /Rotate.
 
 Scope: HORIZONTAL (left-to-right) text only. The vector path (``horiz_strokes``) matches only
 near-horizontal strokes, so it skips words that run vertically in text space (vertical writing, or
-content rotated by /Rotate); the flag and annotation paths read those. Vertical writing modes and
+content rotated by /Rotate); the annotation path reads those. Vertical writing modes and
 non-Latin scripts whose strikes run along a different axis are otherwise out of scope. Horizontal
 CJK is regression-tested; vertical writing modes remain on the roadmap.
 """
@@ -97,21 +97,32 @@ RADICALS = frozenset("\N{SQUARE ROOT}\N{CUBE ROOT}\N{FOURTH ROOT}")
 
 OVERLAY = "\N{COMBINING LONG STROKE OVERLAY}"    # U+0336: strikes the character before it
 
-METHODS = ("vector", "flag", "annot", "both")    # the native detectors page_strikes selects
-
-# The flag detector is the only path that extracts with TEXT_COLLECT_VECTORS, and PyMuPDF
-# 1.26.3-1.26.5 SEGFAULT on it -- a native access violation inside JM_make_textpage_dict, on
-# ordinary real-world PDFs. `pyproject.toml` pins the floor so a fresh resolve cannot land there;
-# this guard is for an environment that already has one installed, where the alternative outcome is
-# a process crash with no exception to catch. Bisected: 1.26.5 crashes, 1.26.6 does not.
-FLAG_MIN_PYMUPDF = (1, 26, 6)
+METHODS = ("vector", "annot", "both")    # the native detectors page_strikes selects
 
 
-# (major, minor, patch) of the installed PyMuPDF, or None when its version string cannot be parsed.
-# Unparseable is treated as unguarded on purpose: a version string this does not recognize must not
-# disable a detector for someone whose build is otherwise fine.
-_pymupdf_version = _backend.library_version
-_PYMUPDF_VERSION = _pymupdf_version()
+# Names removed in 0.15.0, with what to use instead.
+_REMOVED = {
+    "native_markdown": "pdf_strikethrough.detect_pdf(source)['markdown']",
+    "strip_struck_markdown": "pdf_strikethrough.detect_pdf(source)['clean_text']",
+    "native_flag_strikes": "native_page_strikes, or page_strikes(page, i, method='both')",
+}
+
+
+def __getattr__(name):
+    if name in _REMOVED:
+        raise AttributeError(f"pdf_strikethrough.native.{name} was removed in 0.15.0; use "
+                             f"{_REMOVED[name]}")
+    raise AttributeError(f"module 'pdf_strikethrough.native' has no attribute {name!r}")
+
+
+def check_method(method):
+    """ValueError unless `method` is one of :data:`METHODS`; 'flag' (removed in 0.15.0) names
+    what to use instead."""
+    if method in METHODS:
+        return
+    if method == "flag":
+        raise ValueError("method 'flag' was removed in 0.15.0; use 'vector', 'annot' or 'both'")
+    raise ValueError(f"unknown native method {method!r} (use one of {', '.join(METHODS)})")
 
 
 def _bbox_frac(page, x0, y0, x1, y1):
@@ -1088,7 +1099,7 @@ def _stroke_span(word, txt, boxes, bands, exact, mid, roots=None):
     return _struck_span(txt, struck, cov, exact=exact, enters=enters), cov
 
 
-def native_page_strikes(page, page_index, words=None, _chars=None, _garbled=None):
+def native_page_strikes(page, page_index, *, _words=None, _chars=None, _garbled=None):
     """Struck-word records for one native page, top to bottom then left to right (``markdown`` and
     ``passages`` read multi-column pages column by column instead).
 
@@ -1105,16 +1116,13 @@ def native_page_strikes(page, page_index, words=None, _chars=None, _garbled=None
     text still reads as struck (``detect_pdf``'s ``clean_text`` drops it). A word struck by
     overlays alone has no stroke, so its record carries no ``stroke_color`` or ``stroke_width``.
 
-    ``words`` optionally supplies this page's ``get_text("words")`` output so a caller running
-    several detectors on the same page extracts it once instead of per detector (default None =
-    extract here).
-
-    A record whose word comes from a broken character map also carries ``garbled: True``: its
-    ``text`` and ``chars`` are not what the page shows (see :func:`_garbled_text`). ``_garbled``
-    optionally supplies the page's garbled ``get_text("words")`` entries, when the caller has them.
+    `page` is a page of a document ``open_pdf`` opened. A record whose word comes from a broken
+    character map also carries ``garbled: True``: its ``text`` and ``chars`` are not what the page
+    shows (see :func:`_garbled_text`). ``_words``, ``_chars`` and ``_garbled`` take the page's
+    words, character data and garbled words from a caller that has them.
     """
-    if words is None:
-        words = _backend.page(page).words()
+    page = _backend.public_page(page)
+    words = page.words() if _words is None else _words
     items = []                                # (word, text, overlay mask, kept indices, sized)
     for w in words:
         txt, over, keep = _split_overlay(w[4])
@@ -1258,71 +1266,10 @@ def _snap_rects_to_words(page, page_index, page_words, rects, tier, extra=None, 
     return out
 
 
-def native_flag_strikes(page, page_index, words=None, _chars=None, _garbled=None):
-    """Struck words from MuPDF's own strikeout detection: the FZ_STEXT_STRIKEOUT char flag,
-    enabled by extracting with COLLECT_STYLES|COLLECT_VECTORS (base PyMuPDF >= 1.26.6, no
-    pymupdf4llm needed; this is the same signal pymupdf4llm renders as ``~~``).
-
-    Raises ``RuntimeError`` on PyMuPDF 1.26.3 to 1.26.5, which segfault on that extraction rather
-    than raising (see :data:`FLAG_MIN_PYMUPDF`). The ``'vector'`` and ``'annot'`` detectors never
-    pass the flag and are unaffected.
-
-    Struck spans are snapped onto the page's ``get_text("words")`` boxes, so records carry the
-    SAME exact word boxes and text as the vector detector: a span covering only part of a word
-    ('Policy' of 'PolicyTo') becomes a partial strike over exactly the flagged characters. All
-    four axis directions are read. The character set is MuPDF's own and can include the character
-    a strike ends against ('DecemberM'), more often under PyMuPDF 2.0 (MuPDF 1.28.5), which also
-    flags it when the line ends within half its stroke width of it; 'vector' and 'both' stop at
-    'December'. U+0336 overlays are characters, not drawn lines, so this finds nothing on them.
-    Records: {page, text, chars, char_span, partial, bbox_frac, coverage, tier='flag',
-    verdict='struck', final=True}.
-
-    ``words`` optionally supplies this page's ``get_text("words")`` output (see
-    :func:`native_page_strikes`); the ``get_text("dict", ...)`` styled-span pass this detector
-    also needs is separate and always runs.
-
-    A record whose word comes from a broken character map also carries ``garbled: True``: its
-    ``text`` and ``chars`` are not what the page shows (see :func:`_garbled_text`). ``_garbled``
-    optionally supplies the page's garbled ``get_text("words")`` entries, when the caller has them.
-    """
-    if _PYMUPDF_VERSION is not None and _PYMUPDF_VERSION < FLAG_MIN_PYMUPDF:
-        have, want = (".".join(map(str, v)) for v in (_PYMUPDF_VERSION, FLAG_MIN_PYMUPDF))
-        raise RuntimeError(
-            f"the flag detector needs PyMuPDF >= {want}; {have} is installed and crashes the "
-            "interpreter on this extraction (access violation in JM_make_textpage_dict, no "
-            f"traceback). Run `pip install -U 'pymupdf>={want}'`, or use method='vector' or "
-            "'annot', which do not collect vectors.")
-
-    page = _backend.page(page)
-    strike_bit = _backend.STRIKEOUT_FLAG
-    if words is None:
-        words = page.words()
-    page_words = [w for w in words if w[4].strip()]
-    if not page_words:
-        return []
-
-    rects = []
-    for block in page.strikeout_dict().get("blocks", []):
-        for line in block.get("lines", []):
-            dx, dy = line.get("dir", (1, 0))
-            if (abs(dx), abs(dy)) not in ((1, 0), (0, 1)):     # strikeout is axis-parallel only
-                continue
-            for span in line.get("spans", []):
-                if not (span.get("char_flags", 0) & strike_bit):
-                    continue
-                if not span.get("text", "").strip():
-                    continue
-                rects.append(tuple(span["bbox"]))
-    if not rects:
-        return []
-    out = _snap_rects_to_words(page, page_index, page_words, rects, "flag", chars=_chars)
-    return _mark_garbled(page, out, page_words, _chars, _garbled)
-
-
-def native_annot_strikes(page, page_index, words=None, _chars=None, _garbled=None):
+def native_annot_strikes(page, page_index, *, _words=None, _chars=None, _garbled=None):
     """Struck words from explicit ``/StrikeOut`` markup annotations: the redlines Acrobat, Preview,
     and other editors write as annotation objects (QuadPoints over the struck text), distinct from
-    the vector drawings the geometry path reads and from the font-attribute flag path.
+    the vector drawings the geometry path reads.
 
     Each annotation's QuadPoints are snapped onto the page words (same word boxes/text as the other
     detectors; partial spans supported). Records carry tier='annot' plus forensic keys (the value
@@ -1330,16 +1277,15 @@ def native_annot_strikes(page, page_index, words=None, _chars=None, _garbled=Non
       ``annot_author`` (/T), ``annot_created`` (/CreationDate), ``annot_modified`` (/M),
       ``annot_color`` (RGB 3-tuple), ``annot_id`` (/NM). "Who struck this, and when."
 
-    Hidden annotations (the /Hidden or /NoView flag) paint no ink, so they are skipped. ``words``
-    optionally supplies this page's ``get_text("words")`` output (see :func:`native_page_strikes`).
+    Hidden annotations (the /Hidden or /NoView flag) paint no ink, so they are skipped.
 
-    A record whose word comes from a broken character map also carries ``garbled: True``: its
-    ``text`` and ``chars`` are not what the page shows (see :func:`_garbled_text`). ``_garbled``
-    optionally supplies the page's garbled ``get_text("words")`` entries, when the caller has them.
+    `page` is a page of a document ``open_pdf`` opened. A record whose word comes from a broken
+    character map also carries ``garbled: True``: its ``text`` and ``chars`` are not what the page
+    shows (see :func:`_garbled_text`). ``_words``, ``_chars`` and ``_garbled`` take the page's
+    words, character data and garbled words from a caller that has them.
     """
-    page = _backend.page(page)
-    if words is None:
-        words = page.words()
+    page = _backend.public_page(page)
+    words = page.words() if _words is None else _words
     page_words = [w for w in words if w[4].strip()]
     if not page_words:
         return []
@@ -1409,7 +1355,7 @@ def _bare_span(rec):
 
 
 def _displaces(rec, cov):
-    """Whether flag/annot record `rec` replaces `cov`, the record covering its word, in 'both':
+    """Whether annot record `rec` replaces `cov`, the record covering its word, in 'both':
     when `cov` is a vector record struck by overlays alone (no stroke) and `rec` strikes characters
     outside its span. One record per word can't hold both spans; `rec`'s text keeps every overlay,
     so the overlaid characters still read as struck."""
@@ -1419,55 +1365,41 @@ def _displaces(rec, cov):
     return not (b0 <= a0 and a1 <= b1)
 
 
-def page_strikes(page, page_index, method="vector", words=None, _garbled=None, _chars=None):
+def page_strikes(page, page_index, method="vector", *, _words=None, _garbled=None, _chars=None):
     """Struck-word records for one native page by `method`:
       'vector':  this module's stroke-geometry detector (precise partial-char spans; default),
-                 which also reads U+0336 overlay characters; the others don't
-      'flag':    MuPDF's own FZ_STEXT_STRIKEOUT span flag (also catches font-attribute
-                 strikethroughs the vector path can miss)
+                 which also reads U+0336 overlay characters; 'annot' doesn't
       'annot':   explicit /StrikeOut markup annotations (Acrobat/Preview redlines), with
                  author/date/color forensics (see :func:`native_annot_strikes`)
-      'both':    union of all three: vector records, plus flag/annot records for words no
-                 earlier record covers, or that replace a record struck by overlays alone
-                 (maximum recall)
-    In validation on 10 public redline PDFs (55.7k struck words), 99.8% of vector detections
-    are independently confirmed by the flag signal (99.6-100% per document); the flag signal
-    typically marks additional words on top; 'both' captures them. Reproduce with
-    ``benchmarks/confirmation_rate.py``.
+      'both':    the two together: vector records, plus annot records for words no vector
+                 record covers, or that replace a record struck by overlays alone; where a vector
+                 record covers the word, the annotation's forensics are added to it
+    ('flag', MuPDF's strikeout flag, was removed in 0.15.0.)
 
-    A record whose word comes from a broken character map carries ``garbled: True``: its ``text``
-    and ``chars`` are not what the page shows (see :func:`_garbled_text`).
-
-    ``words`` optionally supplies this page's ``get_text("words")`` output; passing it means
-    'both' extracts the word list once instead of once per detector (default None = extract here).
-    ``_garbled`` and ``_chars`` optionally supply the page's garbled entries of it and its
-    _PageChars, when the caller has them.
+    `page` is a page of a document ``open_pdf`` opened. A record whose word comes from a broken
+    character map carries ``garbled: True``: its ``text`` and ``chars`` are not what the page shows
+    (see :func:`_garbled_text`). ``_words``, ``_garbled`` and ``_chars`` take the page's words, its
+    garbled entries and its _PageChars from a caller that has them.
     """
-    if words is None:
-        words = _backend.page(page).words()
+    check_method(method)
+    page = _backend.public_page(page)
+    words = page.words() if _words is None else _words
     chars = _chars if _chars is not None else _PageChars(page)   # one character extraction
     if method == "vector":
-        return native_page_strikes(page, page_index, words, _chars=chars, _garbled=_garbled)
-    if method == "flag":
-        return native_flag_strikes(page, page_index, words, _chars=chars, _garbled=_garbled)
+        return native_page_strikes(page, page_index, _words=words, _chars=chars,
+                                   _garbled=_garbled)
     if method == "annot":
-        return native_annot_strikes(page, page_index, words, _chars=chars, _garbled=_garbled)
-    if method != "both":
-        raise ValueError(f"unknown native method {method!r} (use one of {', '.join(METHODS)})")
+        return native_annot_strikes(page, page_index, _words=words, _chars=chars,
+                                    _garbled=_garbled)
     if _garbled is None:
         _garbled = _garbled_words(page, words, chars)
-    out = native_page_strikes(page, page_index, words, _chars=chars, _garbled=_garbled)
-    for r in native_flag_strikes(page, page_index, words, _chars=chars, _garbled=_garbled):
-        cov = _covering_record(out, r)
-        if cov is None:
-            out.append(r)
-        elif _displaces(r, cov):
-            out = [r if x is cov else x for x in out]
+    out = native_page_strikes(page, page_index, _words=words, _chars=chars, _garbled=_garbled)
     # annotations: add the record where nothing covers it, replace an overlay-only record it
     # displaces (_displaces), else GRAFT its forensics onto the covering record: a PDF
-    # annotation's appearance stream is also caught by the vector/flag paths, so a union that
-    # merely dropped it would lose the author/date/color evidence.
-    for a in native_annot_strikes(page, page_index, words, _chars=chars, _garbled=_garbled):
+    # annotation's appearance stream is also caught by the vector path, so a union that merely
+    # dropped it would lose the author/date/color evidence.
+    for a in native_annot_strikes(page, page_index, _words=words, _chars=chars,
+                                  _garbled=_garbled):
         cov = _covering_record(out, a)
         if cov is None:
             out.append(a)
@@ -1482,55 +1414,31 @@ def page_strikes(page, page_index, method="vector", words=None, _garbled=None, _
 
 
 def native_doc_strikes(doc, method="vector", _kept=None):
-    """Struck-word records across every page of an open fitz document, page by page, each page
-    top to bottom then left to right. See :func:`page_strikes` for the `method` options. Raises
-    InvalidPdfError when MuPDF repairs the damaged file as it reads the pages and the page count
-    changes. `_kept`: pages already read, by page (``detect._classify``), taken over here."""
+    """Struck-word records across every page of a document ``open_pdf`` opened, page by page, each
+    page top to bottom then left to right. See :func:`page_strikes` for the `method` options.
+    Raises InvalidPdfError when the damaged file is repaired as its pages are read and the page
+    count changes. `_kept`: pages already read, by page (``detect._classify``), taken over here."""
     from .detect import _check_page_count, _page      # detect imports this module
-    doc = _backend.doc(doc)
+    check_method(method)
+    doc = _backend.public_doc(doc)
     out, count = [], doc.page_count
     for pno in range(count):
         page = _page(doc, pno, count, kept=_kept)
-        out.extend(page_strikes(page, pno, method, words=page.words()))
+        out.extend(page_strikes(page, pno, method, _words=page.words()))
     _check_page_count(doc, count)
     return out
-
-
-def native_markdown(doc):
-    """pymupdf4llm markdown for the whole document: struck spans arrive as ~~text~~. Requires
-    the ``[markdown]`` extra; used only for its richer layout (headings, tables, columns). The
-    strikeout signal itself is base-PyMuPDF (see :func:`native_flag_strikes`). Anything
-    pymupdf4llm prints goes to stderr, and calls from several threads run one at a time."""
-    return _backend.markdown(_backend.doc(doc).lib)
 
 
 _STRIKE_SPAN = re.compile(r"~~(.*?)~~", re.S)
 # A struck span's stand-in while overlays are read, so an overlay right after the span strikes it
 # and not the text before it. A noncharacter: it never occurs in interchanged text.
 _SPAN_MARK = chr(0xFDD0)
-# In pymupdf4llm's markdown, an overlay right after emphasis markup ('**' or '_') opening a word sat
-# on the space before it: it strikes nothing. After a '*' or '_' inside a word it strikes that
-# character.
-_OVERLAY_ON_MARKUP = re.compile(rf"(?<![^\s])([*_]+){OVERLAY}+")
 
 
-def strip_struck_markdown(md):
-    """Markdown with ~~struck~~ spans removed -> the surviving (non-deleted) text. Characters
-    struck with U+0336 overlays go too, with the overlays.
-
-    Caveat: '~~' is pymupdf4llm's encoding for struck spans; a document whose TEXT contains a
-    literal '~~' is inherently ambiguous in that format and may strip incorrectly. So is a '*' or
-    '_' struck with an overlay at the start of a word, which reads as emphasis markup and is kept.
-    detect_pdf's ``clean_text`` is assembled from word records instead and is immune."""
-    return _strip_struck(md, emphasis=True)
-
-
-def _strip_struck(md, emphasis):
-    """strip_struck_markdown; `emphasis` False for markdown with no emphasis markup (detect_pdf's),
-    where every '*' and '_' is text."""
+def _strip_struck(md):
+    """detect_pdf's markdown (which has no emphasis markup: every '*' and '_' is text) with its
+    ~~struck~~ spans removed, and the characters struck with U+0336 overlays with them."""
     clean = _STRIKE_SPAN.sub(_SPAN_MARK, md)
-    if emphasis:
-        clean = _OVERLAY_ON_MARKUP.sub(r"\1", clean)
     clean = _drop_overlaid(clean).replace(_SPAN_MARK, "")
     clean = re.sub(r"[ \t]{2,}", " ", clean)
     return re.sub(r"\n{3,}", "\n\n", clean)

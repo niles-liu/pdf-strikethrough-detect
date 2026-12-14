@@ -213,12 +213,10 @@ def test_one_warning_per_document_and_a_note_per_page():
     assert "markdown" not in str(caught[0].message)       # no text was assembled
 
 
-def test_low_level_detectors_flag_the_record():
-    with pymupdf.open("pdf", _broken_pdf()) as doc:
-        page = doc[0]
-        for detect in (st.native_page_strikes, st.native_flag_strikes):
-            recs = {r["text"]: r for r in detect(page, 0)}
-            assert recs["kሺ0.955ሻെx"].get("garbled") is True, detect.__name__
+def test_low_level_detector_flags_the_record():
+    with st.open_pdf(_broken_pdf()) as doc:
+        recs = {r["text"]: r for r in st.native_page_strikes(doc[0], 0)}
+        assert recs["kሺ0.955ሻെx"].get("garbled") is True
 
 
 def test_cli_json_lists_garbled_words_without_doubling_the_warning(tmp_path, capsys):

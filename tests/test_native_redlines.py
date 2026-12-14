@@ -11,8 +11,8 @@ import pytest
 from PIL import Image
 
 import pdf_strikethrough as st
-from pdf_strikethrough import detect, markdown as md, native
-from _synth import _reopen
+from pdf_strikethrough import _backend, detect, markdown as md, native
+from _synth import _reopen, ours
 
 FS = 12
 
@@ -46,13 +46,8 @@ def _words(page):
 @pytest.mark.parametrize("deleted, inserted", [("December", "May"), ("shall", "may"),
                                                ("Policy", "To"), ("Seller's", "its")])
 def test_inserted_text_after_a_deletion_survives(deleted, inserted, method):
-    # 'both' too: MuPDF's flag takes in the inserted text's first letter here ('DecemberM', on
-    # MuPDF 1.26 to 1.28.5) and the vector span wins. The flag may stop at the deletion one day.
     pdf = _redline(deleted, inserted)
-    if method == "both":
-        (flag,) = st.detect_pdf(pdf, method="flag")["words"]
-        assert flag["chars"] in (deleted, deleted + inserted[0])
-    res = st.detect_pdf(pdf, method=method)
+    res = st.detect_pdf(ours(pdf), method=method)
     (rec,) = res["words"]
     assert rec["chars"] == deleted and rec["partial"] and rec["char_span"] == (0, len(deleted))
     assert res["clean_text"] == f"ends in {inserted} each year."
@@ -70,14 +65,14 @@ def test_relettered_label_strikes_the_one_character():
         if struck:
             page.draw_line((x, y - 0.3 * FS), (x + w, y - 0.3 * FS), width=0.8)
         x += w
-    res = st.detect_pdf(_reopen(doc))
+    res = st.detect_pdf(ours(_reopen(doc)))
     recs = [(r["text"], r["chars"], r["char_span"]) for r in res["words"]]
     assert recs == [("(ed)", "d", (2, 3))]
     assert res["clean_text"] == "(e) Notice"
 
 
 def test_unstruck_trailing_punctuation_is_kept():
-    res = st.detect_pdf(_redline("sale", ".", prefix="the ", suffix=" Next"))
+    res = st.detect_pdf(ours(_redline("sale", ".", prefix="the ", suffix=" Next")))
     assert res["words"][0]["chars"] == "sale"
     assert res["clean_text"] == "the . Next"
 
@@ -90,7 +85,7 @@ def test_overshoot_from_a_struck_neighbor_does_not_strike_a_character():
     g, lz = w["gone"], w["lazy"]
     y = (g.y0 + g.y1) / 2
     page.draw_line((g.x0, y), (lz.x0 + 2.0, y), width=0.8)          # runs on into 'l' of 'lazy'
-    recs = st.strikethroughs_in_pdf(_reopen(doc))
+    recs = st.strikethroughs_in_pdf(ours(_reopen(doc)))
     assert [r["text"] for r in recs] == ["gone"]
 
 
@@ -105,7 +100,7 @@ def test_struck_subscript_is_struck_with_its_word(struck_part, chars):
     page.insert_text((x, y), "CO", fontsize=FS)
     page.insert_text((x + w, y + 2), "2", fontsize=7)
     page.draw_line((x + 0.5, y - 4), (x + struck_part * w - 0.5, y - 4), width=0.8)
-    (rec,) = st.strikethroughs_in_pdf(_reopen(doc))
+    (rec,) = st.strikethroughs_in_pdf(ours(_reopen(doc)))
     assert (rec["text"], rec["chars"]) == ("CO2", chars)
 
 
@@ -120,7 +115,7 @@ def test_short_strike_through_a_lowered_subscript_strikes_it():
     r = [c for b in page.get_text("rawdict")["blocks"] for ln in b["lines"]
          for s in ln["spans"] for c in s["chars"] if c["c"] == "2"][0]["bbox"]
     page.draw_line((r[0] + 0.2, (r[1] + r[3]) / 2), (r[0] + 3.6, (r[1] + r[3]) / 2), width=0.5)
-    (rec,) = st.strikethroughs_in_pdf(_reopen(doc))
+    (rec,) = st.strikethroughs_in_pdf(ours(_reopen(doc)))
     assert (rec["text"], rec["chars"]) == ("CO2", "2")
 
 
@@ -147,20 +142,18 @@ def test_rest_of_a_ligature_is_struck_with_its_first_letter():
         return found
 
     chars.lookup = as_ligature
-    recs = native.native_page_strikes(page, 0, _chars=chars)
+    recs = native.native_page_strikes(ours(page), 0, _chars=chars)
     assert [(r["text"], r["chars"]) for r in recs] == [("file", "fi")]
 
 
-def test_flag_and_annot_spans_snap_to_characters():
+def test_annot_span_snaps_to_characters():
     doc = _redline("December", "May")
-    flag = st.strikethroughs_in_pdf(doc, method="flag")[0]
-    assert flag["chars"].startswith("December") and flag["partial"]   # MuPDF may add the 'M'
     page = doc[0]
     x = 72 + pymupdf.get_text_length("ends in ", fontsize=FS)
     wd = pymupdf.get_text_length("December", fontsize=FS)
     r = _words(page)["DecemberMay"]
     page.add_strikeout_annot(pymupdf.Rect(x, r.y0, x + wd, r.y1))
-    (rec,) = st.strikethroughs_in_pdf(_reopen(doc), method="annot")
+    (rec,) = st.strikethroughs_in_pdf(ours(_reopen(doc)), method="annot")
     assert rec["chars"] == "December" and rec["partial"]
 
 
@@ -185,25 +178,25 @@ def _bravo_mid():
 def test_fill_only_shape_edges_are_not_strokes():
     r, y = _bravo_mid()
     # a white polygon whose top edge crosses every word's middle band
-    res = st.detect_pdf(_line_with(lambda p: p.draw_polyline(
+    res = st.detect_pdf(ours(_line_with(lambda p: p.draw_polyline(
         [(60, y), (300, y), (320, y + 60), (40, y + 60)], color=None, fill=(1, 1, 1),
-        closePath=True)))
+        closePath=True))))
     assert res["words"] == [] and res["clean_text"] == "alpha bravo charlie"
 
 
 def test_thin_fill_only_bar_is_a_strike_in_its_own_color():
     r, y = _bravo_mid()
     # a red bar, sheared so it is drawn as lines, not a rect
-    (rec,) = st.strikethroughs_in_pdf(_line_with(lambda p: p.draw_polyline(
+    (rec,) = st.strikethroughs_in_pdf(ours(_line_with(lambda p: p.draw_polyline(
         [(r.x0, y - 0.6), (r.x1, y - 0.6), (r.x1 + 0.8, y + 0.6), (r.x0 + 0.8, y + 0.6)],
-        color=None, fill=(1, 0, 0), closePath=True)))
+        color=None, fill=(1, 0, 0), closePath=True))))
     assert rec["text"] == "bravo" and rec["stroke_color"] == (1.0, 0.0, 0.0)
 
 
 def test_highlighter_wide_line_is_not_a_strike():
     r, y = _bravo_mid()
     doc = _line_with(lambda p: p.draw_line((r.x0, y), (r.x1, y), color=(1, 1, 0), width=12))
-    assert st.strikethroughs_in_pdf(doc) == []
+    assert st.strikethroughs_in_pdf(ours(doc)) == []
 
 
 @pytest.mark.parametrize("deg", [0.5, 1.0, 1.5])
@@ -216,7 +209,7 @@ def test_slightly_slanted_strike_strikes_every_word(deg):
     yc = (ws[0][1] + ws[0][3]) / 2 + 1
     dy = math.tan(math.radians(deg)) * (x1 - x0)
     page.draw_line((x0, yc - dy / 2), (x1, yc + dy / 2), width=0.8)
-    assert len(st.strikethroughs_in_pdf(_reopen(doc))) == len(ws)
+    assert len(st.strikethroughs_in_pdf(ours(_reopen(doc)))) == len(ws)
 
 
 def _leaning(deg, slack=0.0):
@@ -230,14 +223,14 @@ def _leaning(deg, slack=0.0):
 @pytest.mark.parametrize("deg", [4, 8, 12])
 def test_leaning_strike_strikes_the_word(deg):
     # 12 degrees is the cap: drawn a hair inside it, so rounding in the written PDF can't tip it over
-    res = st.detect_pdf(_leaning(deg, slack=0.02))
+    res = st.detect_pdf(ours(_leaning(deg, slack=0.02)))
     assert [(r["text"], r["chars"]) for r in res["words"]] == [("bravo", "bravo")]
     assert res["clean_text"] == "alpha charlie"
 
 
 @pytest.mark.parametrize("deg", [13, 15, 25])
 def test_line_leaning_past_the_cap_is_not_a_strike(deg):
-    assert st.strikethroughs_in_pdf(_leaning(deg)) == []
+    assert st.strikethroughs_in_pdf(ours(_leaning(deg))) == []
 
 
 def _digit_with(draw):
@@ -256,7 +249,7 @@ def _tick(rise):
 
 
 def test_short_strike_over_one_digit_is_a_strike():
-    res = st.detect_pdf(_digit_with(_tick(0.0)))
+    res = st.detect_pdf(ours(_digit_with(_tick(0.0))))
     assert [(r["text"], r["chars"]) for r in res["words"]] == [("5", "5")]
     assert res["clean_text"] == "item and 7 more"
 
@@ -264,9 +257,9 @@ def test_short_strike_over_one_digit_is_a_strike():
 def test_short_steep_tick_over_one_digit_is_not_a_strike(monkeypatch):
     # rising 1.45 pt over 3.2 (24 degrees): inside the 1.5 pt allowance for a level line, so only
     # the slope cap keeps the digit live
-    assert st.strikethroughs_in_pdf(_digit_with(_tick(1.45))) == []
+    assert st.strikethroughs_in_pdf(ours(_digit_with(_tick(1.45)))) == []
     monkeypatch.setattr(native, "MAX_STROKE_SLOPE", math.tan(math.radians(30)))
-    assert [r["text"] for r in st.strikethroughs_in_pdf(_digit_with(_tick(1.45)))] == ["5"]
+    assert [r["text"] for r in st.strikethroughs_in_pdf(ours(_digit_with(_tick(1.45))))] == ["5"]
 
 
 def _curve_tick(p, x, y):
@@ -287,7 +280,7 @@ def _curve_tick(p, x, y):
 ], ids=["curve-tick", "filled-tick", "filled-square", "stroked-box"])
 def test_short_tick_or_box_of_any_kind_over_one_digit_is_not_a_strike(draw):
     # the cap covers curves too, and a bar under 6 pt wide must be as flat as a short line
-    assert st.strikethroughs_in_pdf(_digit_with(draw)) == []
+    assert st.strikethroughs_in_pdf(ours(_digit_with(draw))) == []
 
 
 def test_fraction_bar_beside_a_full_size_character_is_not_a_strike():
@@ -306,7 +299,7 @@ def test_fraction_bar_beside_a_full_size_character_is_not_a_strike():
     page.draw_line((x, 197), (x + 4.5, 197), width=0.4)
     doc = _reopen(doc)
     assert "2," in [w[4] for w in doc[0].get_text("words")]
-    assert st.strikethroughs_in_pdf(doc) == []
+    assert st.strikethroughs_in_pdf(ours(doc)) == []
 
 
 def test_long_fraction_bar_beside_full_size_characters_is_not_a_strike():
@@ -326,7 +319,7 @@ def test_long_fraction_bar_beside_full_size_characters_is_not_a_strike():
     doc = _reopen(doc)
     assert {"(13", "40,"} <= {w[4] for w in doc[0].get_text("words")}
     assert w + 0.6 >= native.DASH_MAX_SEG
-    assert st.strikethroughs_in_pdf(doc) == []
+    assert st.strikethroughs_in_pdf(ours(doc)) == []
 
 
 SYMBOL = pymupdf.Font("symb")     # has the radical sign
@@ -362,7 +355,7 @@ def _root_of(rest, strike=None, raised=0.0, root_size=FS, bar=None, over_sign=Fa
 
 
 def _strikes(doc):
-    return [(r["text"], r["chars"], r["partial"]) for r in st.strikethroughs_in_pdf(doc)]
+    return [(r["text"], r["chars"], r["partial"]) for r in st.strikethroughs_in_pdf(ours(doc))]
 
 
 def test_radical_bar_over_its_radicand_is_not_a_strike():
@@ -425,7 +418,7 @@ def test_fraction_bar_over_a_hanging_radical_sign_is_not_a_strike():
     page.draw_line((x, 200), (x + 12, 200), width=0.44)
     doc = _reopen(doc)
     assert ROOT + "3" in [w[4] for w in doc[0].get_text("words")]
-    assert st.strikethroughs_in_pdf(doc) == []
+    assert st.strikethroughs_in_pdf(ours(doc)) == []
 
 
 def _legend(opacity=0.8, box=True, line_after=False, highlight=False, marker=False):
@@ -453,7 +446,7 @@ def _legend(opacity=0.8, box=True, line_after=False, highlight=False, marker=Fal
 
 @pytest.mark.parametrize("opacity", [0.8, 1.0])
 def test_gridline_behind_a_legend_box_is_not_a_strike(opacity):
-    assert st.strikethroughs_in_pdf(_legend(opacity)) == []
+    assert st.strikethroughs_in_pdf(ours(_legend(opacity))) == []
 
 
 def test_filled_and_stroked_path_before_the_gridline_keeps_the_paint_order():
@@ -461,7 +454,7 @@ def test_filled_and_stroked_path_before_the_gridline_keeps_the_paint_order():
     # not leave the gridline and the legend box unplaced
     doc = _legend(marker=True)
     assert [d["type"] for d in doc[0].get_drawings()] == ["fs", "s", "fs"]
-    assert st.strikethroughs_in_pdf(doc) == []
+    assert st.strikethroughs_in_pdf(ours(doc)) == []
 
 
 _FILLS = {
@@ -486,7 +479,7 @@ def test_fill_after_a_strike_hides_it_only_where_it_paints(fill):
     xref = page.get_contents()[0]
     doc.update_stream(xref, b"q 1 0 0 RG 0.8 w 70 " + y + b" m 230 " + y + b" l S Q\nq 0.2 0.4 "
                       b"0.8 rg " + _FILLS[fill] + b" Q\n" + doc.xref_stream(xref))
-    words = [r["text"] for r in st.strikethroughs_in_pdf(_reopen(doc))]
+    words = [r["text"] for r in st.strikethroughs_in_pdf(ours(_reopen(doc)))]
     assert words == ([] if fill == "box" else ["deleted", "clause", "text"])
 
 
@@ -496,7 +489,7 @@ def test_line_not_behind_the_text_background_still_strikes(kw):
     # a faint box, none, or a line painted after the text (a highlight after both included): the
     # line is not behind the text's background. A line drawn before the text with nothing between
     # them strikes it too, as typesetters draw rules first
-    words = [r["text"] for r in st.strikethroughs_in_pdf(_legend(**kw))]
+    words = [r["text"] for r in st.strikethroughs_in_pdf(ours(_legend(**kw)))]
     assert words == ["first", "series,", "fitted", "rate"]
 
 
@@ -512,20 +505,19 @@ def test_paths_with_no_segments_do_not_shift_the_paint_order(behind):
     doc = _reopen(doc)
     paths = sum(kind.endswith("path") for kind, _r in doc[0].get_bboxlog())
     assert paths - sum(len(d["type"]) for d in doc[0].get_drawings()) == 4    # 'fs' paints twice
-    words = [r["text"] for r in st.strikethroughs_in_pdf(doc)]
+    words = [r["text"] for r in st.strikethroughs_in_pdf(ours(doc))]
     assert words == ([] if behind else ["first", "series,", "fitted", "rate"])
 
 
-@pytest.mark.parametrize("method", ["get_texttrace", "get_bboxlog"])
+@pytest.mark.parametrize("method", ["text_trace", "paint_log"])
 def test_failed_paint_order_pass_keeps_the_stroke(method, monkeypatch):
     # with the paint order unknown, a gridline behind a legend box is read as any other line
-    doc = _legend()
-    page = doc[0]
+    page = ours(_legend()[0])
 
     def fail(*args, **kwargs):
         raise RuntimeError("pass failed")
 
-    monkeypatch.setattr(page, method, fail)
+    monkeypatch.setattr(_backend.Page, method, fail)
     words = [r["text"] for r in native.native_page_strikes(page, 0)]
     assert words == ["first", "series,", "fitted", "rate"]
 
@@ -542,7 +534,7 @@ def test_hand_drawn_strike_with_jitter_strikes_the_whole_word():
     n = math.ceil((r.x1 - r.x0 + 2) / 1.5) + 1
     page.draw_polyline([(r.x0 - 1 + 1.5 * i, y + wobble[i % len(wobble)]) for i in range(n)],
                        width=0.8, color=(1, 0, 0))
-    res = st.detect_pdf(_reopen(doc))
+    res = st.detect_pdf(ours(_reopen(doc)))
     assert [(r["text"], r["chars"]) for r in res["words"]] == [("indemnify", "indemnify")]
 
 
@@ -558,7 +550,7 @@ def test_underline_of_slanted_text_is_not_a_strike(deg):
     m = pymupdf.Matrix(-deg)
     page.draw_line(org + pymupdf.Point(0, 1.5) * m, org + pymupdf.Point(length, 1.5) * m,
                    width=0.6, color=(0, 0, 1))
-    assert st.strikethroughs_in_pdf(_reopen(doc)) == []
+    assert st.strikethroughs_in_pdf(ours(_reopen(doc))) == []
 
 
 def _hidden_dash_over(text, letter, mark):
@@ -579,11 +571,11 @@ def _hidden_dash_over(text, letter, mark):
 
 def test_invisible_text_over_an_inserted_letter_is_not_struck_by_its_underline():
     # the underline of the inserted 't' runs through the lower, invisible '-' box's middle band
-    assert st.strikethroughs_in_pdf(_hidden_dash_over("add Ttest now", "t", "underline")) == []
+    assert st.strikethroughs_in_pdf(ours(_hidden_dash_over("add Ttest now", "t", "underline"))) == []
 
 
 def test_invisible_text_over_a_struck_letter_is_struck_with_it():
-    recs = st.strikethroughs_in_pdf(_hidden_dash_over("and Llight duty", "l", "strike"))
+    recs = st.strikethroughs_in_pdf(ours(_hidden_dash_over("and Llight duty", "l", "strike")))
     assert sorted((r["text"], r["chars"]) for r in recs) == [("-", "-"), ("Llight", "l")]
 
 
@@ -594,7 +586,7 @@ def test_strike_over_an_invisible_only_text_layer_is_kept():
     page.insert_text((72, 200), "the parties shall indemnify", fontsize=11, render_mode=3)
     r = _words(page)["shall"]
     page.draw_line((r.x0, (r.y0 + r.y1) / 2), (r.x1, (r.y0 + r.y1) / 2), width=0.8)
-    assert [(r["text"], r["chars"]) for r in st.strikethroughs_in_pdf(_reopen(doc))] == [
+    assert [(r["text"], r["chars"]) for r in st.strikethroughs_in_pdf(ours(_reopen(doc)))] == [
         ("shall", "shall")]
 
 
@@ -619,18 +611,18 @@ def _marked_line(font, heights, size=FS, base=200, width=0.6):
 @pytest.mark.parametrize("heights", [[0.0], [0.0, -0.12], [-0.12]],
                          ids=["at-baseline", "double", "under-baseline"])
 def test_underline_is_not_a_strike_in_any_font(font, heights):
-    assert st.strikethroughs_in_pdf(_marked_line(font, heights)) == []
+    assert st.strikethroughs_in_pdf(ours(_marked_line(font, heights))) == []
 
 
 @pytest.mark.parametrize("font", ["cour", "cobo", "tiro", "tibo", "helv", "hebo"])
 @pytest.mark.parametrize("height", ["x", 0.15, 0.40], ids=["mid-x-height", "low", "high"])
 def test_strike_through_the_letters_counts_in_any_font(font, height):
-    (rec,) = st.strikethroughs_in_pdf(_marked_line(font, [height]))
+    (rec,) = st.strikethroughs_in_pdf(ours(_marked_line(font, [height])))
     assert (rec["text"], rec["chars"], rec["partial"]) == ("bravo", "bravo", False)
 
 
 def test_overline_above_the_capitals_is_not_a_strike():
-    assert st.strikethroughs_in_pdf(_marked_line("cour", [0.9])) == []
+    assert st.strikethroughs_in_pdf(ours(_marked_line("cour", [0.9]))) == []
 
 
 def _superscript_word(strike_y=None, underline=False):
@@ -652,8 +644,8 @@ def _superscript_word(strike_y=None, underline=False):
 def test_superscript_does_not_move_the_baseline():
     # an underline at the main baseline under a word ending in a superscript stays live, and a
     # strike through the main letters strikes the superscript with them
-    assert st.strikethroughs_in_pdf(_superscript_word(underline=True)) == []
-    (rec,) = st.strikethroughs_in_pdf(_superscript_word(strike_y=2.6, underline=True))
+    assert st.strikethroughs_in_pdf(ours(_superscript_word(underline=True))) == []
+    (rec,) = st.strikethroughs_in_pdf(ours(_superscript_word(strike_y=2.6, underline=True)))
     assert (rec["text"], rec["chars"], rec["partial"]) == ("note12", "note12", False)
 
 
@@ -667,8 +659,8 @@ def test_strike_band_follows_text_set_upside_down():
         page.draw_line((g.x0, 400 + dy), (g.x1, 400 + dy), width=0.6)
         page.set_rotation(180)
         return _reopen(doc)
-    assert [r["text"] for r in st.strikethroughs_in_pdf(doc_with(2.6))] == ["gone"]
-    assert st.strikethroughs_in_pdf(doc_with(0.0)) == []
+    assert [r["text"] for r in st.strikethroughs_in_pdf(ours(doc_with(2.6)))] == ["gone"]
+    assert st.strikethroughs_in_pdf(ours(doc_with(0.0))) == []
 
 
 def _content_page(ops):
@@ -688,7 +680,7 @@ def _struck_with_line(doc, target, y):
     page = doc[0]
     r = _words(page)[target]
     page.draw_line((r.x0, y), (r.x1, y), width=0.6)
-    return [w["text"] for w in st.strikethroughs_in_pdf(_reopen(doc))]
+    return [w["text"] for w in st.strikethroughs_in_pdf(ours(_reopen(doc)))]
 
 
 @pytest.fixture
@@ -730,7 +722,7 @@ def test_output_is_the_same_with_quad_corrections_off():
     try:
         for off in (False, True):
             pymupdf.TOOLS.unset_quad_corrections(off)
-            out[off] = [[(w["text"], w["char_span"]) for w in st.strikethroughs_in_pdf(d)]
+            out[off] = [[(w["text"], w["char_span"]) for w in st.strikethroughs_in_pdf(ours(d))]
                         for d in docs]
             assert bool(pymupdf.TOOLS.unset_quad_corrections()) == off
     finally:
@@ -749,7 +741,7 @@ def test_em_of_a_font_shorter_than_one_em():
         page.insert_text((72, 200), "alpha bravo charlie", fontname="zadb", fontsize=FS)
         w = page.get_text("words")[1]
         page.draw_line((w[0], 200 - FS * h), (w[2], 200 - FS * h), width=0.6)
-        return [r["text"] for r in st.strikethroughs_in_pdf(_reopen(doc))], w[4]
+        return [r["text"] for r in st.strikethroughs_in_pdf(ours(_reopen(doc)))], w[4]
     top = native.STRIKE_BAND_HI_LEVEL
     (inside, word), (above, _w) = struck_at(top - 0.03), struck_at(top + 0.012)
     assert inside == [word] and above == []
@@ -778,7 +770,7 @@ def test_word_on_two_baselines_uses_the_box_band():
     tw.write_text(page)
     page.draw_line((xs[0], 200 - 3.1), (xs[3], 200 - 3.1), width=0.6)
     page.draw_line((xs[1], 208 - 3.1), (xs[2], 208 - 3.1), width=0.6)
-    (rec,) = st.strikethroughs_in_pdf(_reopen(doc))
+    (rec,) = st.strikethroughs_in_pdf(ours(_reopen(doc)))
     assert (rec["text"], rec["chars"], rec["partial"]) == ("=|14.67|=", "=|14.67|=", False)
 
 
@@ -814,12 +806,7 @@ def _landscape_page():
 
 
 def test_rotated_content_no_vector_false_positive():
-    assert st.strikethroughs_in_pdf(_landscape_page()) == []
-
-
-def test_rotated_content_read_by_the_flag_detector():
-    recs = st.strikethroughs_in_pdf(_landscape_page(), method="flag")
-    assert [r["text"] for r in recs] == ["gone"]
+    assert st.strikethroughs_in_pdf(ours(_landscape_page())) == []
 
 
 # ----------------------------------------------------------------------- annotations
@@ -838,7 +825,7 @@ def test_noview_annotation_is_skipped():
     a = page.add_strikeout_annot(_words(page)["bravo"])
     a.set_flags(pymupdf.PDF_ANNOT_IS_NO_VIEW)
     a.update()
-    assert st.strikethroughs_in_pdf(_reopen(doc), method="annot") == []
+    assert st.strikethroughs_in_pdf(ours(_reopen(doc)), method="annot") == []
 
 
 # ----------------------------------------------------------------------- page routing
@@ -858,7 +845,7 @@ def test_rotated_full_page_scan_routes_scanned(size):
     page.set_rotation(90)
     page = _reopen(doc)[0]
     assert detect._image_coverage(page) > 0.95
-    assert st.classify_page_source(page) == "scanned"
+    assert st.classify_page_source(ours(page)) == "scanned"
 
 
 def test_partial_scan_with_invisible_ocr_layer_routes_scanned():
@@ -866,7 +853,7 @@ def test_partial_scan_with_invisible_ocr_layer_routes_scanned():
     page = doc.new_page(width=612, height=792)
     page.insert_image(pymupdf.Rect(40, 40, 572, 520), stream=_png(532, 480, 255))     # ~53%
     page.insert_text((140, 245), "scanned struck words", fontsize=14, render_mode=3)
-    assert st.classify_page_source(_reopen(doc)[0]) == "scanned"
+    assert st.classify_page_source(ours(_reopen(doc)[0])) == "scanned"
 
 
 def test_page_with_a_logo_and_visible_text_stays_native():
@@ -874,7 +861,7 @@ def test_page_with_a_logo_and_visible_text_stays_native():
     page = doc.new_page(width=612, height=792)
     page.insert_image(pymupdf.Rect(40, 40, 300, 300), stream=_png(100, 100))
     page.insert_text((72, 400), "visible body text", fontsize=12)
-    assert st.classify_page_source(_reopen(doc)[0]) == "native"
+    assert st.classify_page_source(ours(_reopen(doc)[0])) == "native"
 
 
 # ----------------------------------------------------------------------- markdown assembly
@@ -921,7 +908,7 @@ def test_compound_fill_path_is_judged_bar_by_bar():
     xref = page.get_contents()[0]
     ops = "q 1 0 0 rg " + bar(w["alpha"]) + bar(w["charlie"]) + "f Q"
     doc.update_stream(xref, doc.xref_stream(xref) + b"\n" + ops.encode())
-    res = st.detect_pdf(_reopen(doc))
+    res = st.detect_pdf(ours(_reopen(doc)))
     assert [r["text"] for r in res["words"]] == ["alpha", "charlie"]
     assert res["clean_text"] == "bravo"
 
@@ -932,7 +919,7 @@ def test_proportionate_strike_on_display_text_counts():
     page.insert_text((40, 300), "Repealed", fontsize=72)
     r = pymupdf.Rect(page.get_text("words")[0][:4])
     page.draw_line((r.x0, (r.y0 + r.y1) / 2), (r.x1, (r.y0 + r.y1) / 2), width=4.3)
-    assert [w["chars"] for w in st.strikethroughs_in_pdf(_reopen(doc))] == ["Repealed"]
+    assert [w["chars"] for w in st.strikethroughs_in_pdf(ours(_reopen(doc)))] == ["Repealed"]
 
 
 def test_character_index_splits_words_where_pymupdf_does():

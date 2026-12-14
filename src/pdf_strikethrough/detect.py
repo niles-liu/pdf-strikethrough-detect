@@ -26,7 +26,7 @@ import time
 import traceback
 import warnings as _warnings
 
-from . import _backend, cnn, markdown as _md, native
+from . import _backend, _pages, cnn, markdown as _md, native
 from .lines import RENDER_DPI
 from .ocr import _RAPIDOCR_MAX_TALL, _check_tall, _is_shape_error, _TooTall, words_from_azure_di
 from .scanned import ScanConfig, _glyph_ink, _own_stroke, analyze_scanned_page
@@ -41,7 +41,7 @@ MAX_RENDER_MPIX = 128       # hard per-page raster ceiling; a bigger page is dow
 LINE_SUPPORT_MAX_CHARS = 3     # ScanConfig.line_support (see _line_support): a word this short
 LINE_SUPPORT_MIN_RUN = 0.65    # may ride its stroke's confirmed neighbors when the stroke's band
                                # holds one unbroken stretch of ink across this much of the word
-NATIVE_TIERS = ("vector", "flag", "annot")   # exact native records: the CNN never overrules them
+NATIVE_TIERS = ("vector", "annot")   # exact native records: the CNN never overrules them
 # The file suffixes the CLI (and batch mode) route to detect_image_file, which itself reads any
 # image Pillow opens: a photo, scan or fax that never was a PDF. Multi-page TIFFs are one frame
 # per page.
@@ -67,15 +67,15 @@ class EncryptedPdfError(ValueError):
     """The PDF is password-protected; decrypt or authenticate before processing."""
 
 
-class InvalidPdfError(ValueError, _backend.FileDataError):
+class InvalidPdfError(ValueError):
     """The source is not a PDF the package can read: MuPDF cannot open it, it opens as another
     format (an image, say), or its page tree cannot be walked (a cycle, a malformed node, a /Count
     above the file's object count). Raised before any page is detected, except when MuPDF repairs
     a damaged file as it reads the pages and the page count changes: then it is raised as soon as
     the change shows, before any page is detected if loading or classifying the pages shows it,
     otherwise at the next page or after the last.
-    A ValueError like the package's other input errors, and a ``pymupdf.FileDataError`` (so a
-    RuntimeError), the error opening a broken file raised before."""
+    A ValueError like the package's other input errors (since 0.15.0 no longer a
+    ``pymupdf.FileDataError``, so not a RuntimeError)."""
 
 
 class LimitExceededError(ValueError):
@@ -312,18 +312,20 @@ def _walk_page_tree(doc, page_indices=None):
 
 
 def _open_doc(source, walk=True):
-    """Open `source` (path, bytes, an open binary file, or an already-open fitz document) as a
+    """Open `source` (path, bytes, an open binary file, or a Document ``open_pdf`` opened) as a
     backend :class:`_backend.Doc`, applying the encryption gate, settling the page count and, with
     `walk`, loading every page (detect_pdf loads only the pages it will process). Returns ``(doc,
     owned)``: `owned` is True when we opened it and the caller must close it. A source we open
-    must be a PDF (InvalidPdfError otherwise); a document the caller opened is used as it is. On
-    EncryptedPdfError or InvalidPdfError a doc WE opened is closed before raising, so no handle
-    leaks (which would lock the file on Windows)."""
+    must be a PDF (InvalidPdfError otherwise); a document the caller opened is used as it is; a
+    PyMuPDF document is a TypeError. On EncryptedPdfError or InvalidPdfError a doc WE opened is
+    closed before raising, so no handle leaks (which would lock the file on Windows)."""
     outer = sys.exc_info()[1]
-    if hasattr(type(source), "page_count"):    # the class: reading page_count itself can raise
-        if getattr(source, "is_closed", False):
-            raise ValueError("document closed")      # as PyMuPDF itself says
+    if isinstance(source, (_backend.Doc, _pages.Document)):    # the package's own (CLI, open_pdf)
         doc, owned = _backend.doc(source), False
+        if doc.is_closed:
+            raise ValueError("document closed")
+    elif (refused := _backend.pymupdf_document_error(source)) is not None:
+        raise refused
     else:
         try:
             doc = _backend.open_source(source)
@@ -399,8 +401,8 @@ def _text_visibility(page):
     return visible, invisible
 
 
-def classify_page_source(page, words=None):
-    """'native' | 'scanned' | 'blank' for one fitz page.
+def classify_page_source(page, *, _words=None):
+    """'native' | 'scanned' | 'blank' for one page of a document ``open_pdf`` opened.
 
     Heavy raster-image coverage alone is not a scan: a born-digital page can carry a full-bleed
     background image behind real, visible text. It is routed 'scanned' only when that coverage
@@ -409,10 +411,10 @@ def classify_page_source(page, words=None):
     pages, such as signatures and cover sheets, stay native) unless all of it is an invisible OCR
     layer over a raster (a scan filling only part of the page is still a scan).
 
-    ``words`` optionally supplies this page's ``get_text("words")`` output so a caller that also
-    detects on the page extracts it once (default None = extract here, only on the light-image
-    branch that needs it)."""
-    page = _backend.page(page)
+    ``_words`` takes the page's words from a caller that has them (read here otherwise, only on
+    the light-image branch that needs them)."""
+    page = _backend.public_page(page)
+    words = _words
     img_cov = _image_coverage(page)
     if img_cov >= IMG_COVER_SCANNED:
         visible, invisible = _text_visibility(page)
@@ -1377,8 +1379,8 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
     """Detect strikethroughs across a PDF, routing each page to native or scanned.
 
     Args:
-        source: path, bytes, an open binary file (read once, from its current position), or an
-            open fitz document. Encrypted PDFs raise EncryptedPdfError; a file that is not a
+        source: path, bytes, an open binary file (read once, from its current position), or a
+            Document ``open_pdf`` opened (left open). Encrypted PDFs raise EncryptedPdfError; a file that is not a
             readable PDF, or whose page tree MuPDF cannot walk, raises InvalidPdfError before any
             page is detected, and one whose page count changes as MuPDF repairs it raises it too,
             possibly after some pages are detected.
@@ -1402,8 +1404,8 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
             raise ValueError; pass at most one of `di_result` / `words_by_page`.
         include_markdown: also assemble struck-aware ``markdown``, surviving ``clean_text``, and
             grouped deletion ``passages`` (cheap; reuses the words already extracted).
-        method: native-page detector: 'vector' (default), 'flag', 'annot', or 'both'; see
-            :func:`pdf_strikethrough.native.page_strikes`.
+        method: native-page detector: 'vector' (default), 'annot', or 'both'; see
+            :func:`pdf_strikethrough.native.page_strikes` ('flag' was removed in 0.15.0).
         native_method: DEPRECATED alias for ``method``, kept for 0.5.x compatibility; emits a
             ``DeprecationWarning``. Passing both with different values raises ``ValueError``.
         on_missing_ocr: what to do when a scanned page is hit with no `ocr`, `di_result` or
@@ -1459,8 +1461,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
     """
     tel = _Telemetry() if telemetry else None
     method = _resolve_native_method(method, native_method)
-    if method not in native.METHODS:
-        raise ValueError(f"unknown method {method!r} (use one of {', '.join(native.METHODS)})")
+    native.check_method(method)
     if on_missing_ocr not in ("raise", "skip"):
         raise ValueError(f"on_missing_ocr must be 'raise' or 'skip', got {on_missing_ocr!r}")
     if on_garbled not in ("keep", "drop"):
@@ -1519,7 +1520,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
                     nat_words = page.words()   # once: detectors, garbled check, markdown
                     chars = native._PageChars(page)
                     garb = native._garbled_words(page, nat_words, chars)
-                    recs = native.page_strikes(page, pno, method, words=nat_words, _garbled=garb,
+                    recs = native.page_strikes(page, pno, method, _words=nat_words, _garbled=garb,
                                                _chars=chars)
                 for r in recs:
                     r["final"], r["verdict"] = True, "struck"
@@ -1602,7 +1603,7 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
                     with _clock(pt, "detect"):
                         chars = native._PageChars(page)
                         garb = native._garbled_words(page, nat_words, chars)
-                        recs = native.page_strikes(page, pno, method, words=nat_words,
+                        recs = native.page_strikes(page, pno, method, _words=nat_words,
                                                    _garbled=garb, _chars=chars)
                     for r in recs:
                         r["final"], r["verdict"] = True, "struck"

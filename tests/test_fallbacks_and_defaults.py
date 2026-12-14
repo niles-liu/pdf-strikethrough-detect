@@ -8,7 +8,7 @@ import warnings
 import numpy as np
 import pytest
 
-from pdf_strikethrough import cnn, detect, lines, markdown, native
+from pdf_strikethrough import cnn, detect, lines, markdown
 from pdf_strikethrough.ocr import Word
 from pdf_strikethrough.scanned import ScanConfig, analyze_scanned_page, classify_lines
 from _synth import _glyphs, _scanned_pdf
@@ -124,7 +124,7 @@ def test_line_without_fill_skips_the_chain_gate():
 
 # ------------------------------------------------------------ native records and the CNN verdict
 
-@pytest.mark.parametrize("tier", ["vector", "flag", "annot"])
+@pytest.mark.parametrize("tier", ["vector", "annot"])
 def test_cnn_verdict_never_drops_a_native_record(monkeypatch, tier):
     """apply_cnn_verdict exempted 'vector' and 'flag' but not 'annot', so an annotation record
     passed through it was dropped whenever StrikeNet read the crop as clean."""
@@ -193,10 +193,9 @@ def test_tight_restitch_stays_tighter_than_the_first_stitch_at_low_dpi():
 
 # ------------------------------------------------------------------- markdown.strip_struck
 
-def test_strip_struck_drops_overlaid_characters_like_strip_struck_markdown():
-    """markdown.strip_struck was a copy of native.strip_struck_markdown from before U+0336
-    overlays were read, so it kept the characters they strike."""
+def test_strip_struck_drops_overlaid_characters():
+    """markdown.strip_struck was once a copy of a markdown stripper from before U+0336 overlays
+    were read, so it kept the characters they strike."""
     s = "\N{COMBINING LONG STROKE OVERLAY}"
     md = f" keep ~~gone~~ un l{s}a{s}n\n\n\n\nnext "
-    assert markdown.strip_struck(md) == native.strip_struck_markdown(md).strip()
-    assert s not in markdown.strip_struck(md)
+    assert markdown.strip_struck(md) == "keep un n\n\nnext"

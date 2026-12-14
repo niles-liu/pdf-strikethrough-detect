@@ -53,7 +53,7 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,markdown]"
+          pip install -e ".[dev]"
       - name: Test
         run: pytest tests/ -q
 
@@ -88,7 +88,7 @@ jobs:
           path: dist/
 
   extras:
-    # The optional-dependency backends (rapidocr / tesseract / torch / markdown) have zero test
+    # The optional-dependency backends (rapidocr / tesseract) have zero test
     # coverage and that adapter surface has broken before; smoke-test that each imports and the
     # adapter factory it feeds is reachable.
     runs-on: ubuntu-latest
@@ -102,17 +102,16 @@ jobs:
       - name: Install with all extras
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,markdown,rapidocr,tesseract,torch]"
+          pip install -e ".[dev,rapidocr,tesseract]"
       - name: Import smoke test
         run: |
           python - <<'PY'
-          import rapidocr, pytesseract, torch, pymupdf4llm  # extras import at all
+          import rapidocr, pytesseract  # extras import at all
           import pdf_strikethrough as st
           # the adapter factories the extras feed are importable (constructing them can download
           # OCR models / needs the tesseract binary, so we only check reachability here)
           from pdf_strikethrough.ocr import rapidocr_backend, tesseract_backend
           assert callable(rapidocr_backend) and callable(tesseract_backend)
-          st.clean_markdown  # the [markdown] entry point
           print("extras import smoke OK")
           PY
       - name: RapidOCR adapter tests against the real engine
@@ -137,8 +136,8 @@ jobs:
       - name: Install with newest + pre-release deps
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,markdown]"
-          pip install --upgrade --pre pymupdf pymupdf4llm pypdfium2 pypdf numpy scipy pillow onnxruntime
+          pip install -e ".[dev]"
+          pip install --upgrade --pre pymupdf pypdfium2 pypdf numpy scipy pillow onnxruntime
           pip list | grep -Ei "pymupdf|numpy|scipy|pillow|onnxruntime|pypdf"
       - name: Test
         run: pytest tests/ -q
@@ -181,7 +180,9 @@ jobs:
   torch-fallback:
     # The CNN's torch (.pt) fallback path in cnn._load_model is never exercised by the shipped
     # ONNX-only package, so CI never touched it. Install torch, REMOVE onnxruntime, and load a
-    # freshly-saved .pt checkpoint through the fallback to prove it still works.
+    # freshly-saved .pt checkpoint through the fallback to prove it still works. torch comes from
+    # its CPU index (the package has no torch extra: on Linux PyPI's torch pulls in NVIDIA's CUDA
+    # libraries).
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -193,7 +194,8 @@ jobs:
       - name: Install torch, remove onnxruntime
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[torch]"
+          pip install -e .
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip uninstall -y onnxruntime onnxruntime-gpu || true
       - name: Load the model through the torch fallback (no onnxruntime present)
         run: |

@@ -784,9 +784,9 @@ def main(argv=None):
                         "metadata for image files, else 200)")
     d.add_argument("--pages", metavar="SPEC",
                    help="process only these 1-based pages, e.g. '1-5,12' (default: all)")
-    d.add_argument("--method", default="vector", choices=["vector", "flag", "annot", "both"],
-                   help="native-page detector: vector geometry, MuPDF strikeout flag, explicit "
-                        "/StrikeOut annotations, or the union of all three")
+    d.add_argument("--method", default="vector", choices=["vector", "annot", "both"],
+                   help="native-page detector: vector geometry, explicit /StrikeOut annotations, "
+                        "or the two together")
     d.add_argument("--on-garbled", dest="on_garbled", default="keep", choices=["keep", "drop"],
                    help="words whose text a broken character map garbled (listed in --json's "
                         "garbled_words): keep them as extracted, or drop them from the markdown, "

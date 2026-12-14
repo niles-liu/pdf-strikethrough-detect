@@ -17,6 +17,7 @@ from pdf_strikethrough import detect
 from pdf_strikethrough import markdown as md
 from pdf_strikethrough.detect import (MAX_RENDER_MPIX, RENDER_DPI, _downsample_gray, _working_dpi)
 from pdf_strikethrough.ocr import Word
+from _synth import ours  # noqa: E402
 
 
 # --- helpers ---------------------------------------------------------------------------------
@@ -70,7 +71,7 @@ def test_huge_mediabox_page_does_not_oom():
     # blank here; the point is that detect_pdf returns promptly instead of hanging / OOMing)
     doc = fitz.open()
     doc.new_page(width=40000, height=40000)
-    res = st.detect_pdf(doc)
+    res = st.detect_pdf(ours(doc))
     assert res["n_struck_final"] == 0
 
 
@@ -105,7 +106,7 @@ def test_page_over_the_pixel_budget_is_rendered_end_to_end_within_it(monkeypatch
     kw = ({"words_by_page": {0: words}} if source == "words_by_page"
           else {"ocr": lambda rgb: ocr_shapes.append(rgb.shape) or words})
     with pytest.warns(UserWarning, match=f"{budget} Mpix raster budget"):
-        res = st.detect_pdf(doc, **kw)
+        res = st.detect_pdf(ours(doc), **kw)
     gray, = rendered
     assert gray.shape == (2000, 2000) and gray.size <= budget * 1_000_000
     assert ocr_shapes == ([(2000, 2000, 3)] if source == "ocr" else [])
@@ -123,7 +124,7 @@ def test_dashed_strike_is_chained_and_detected():
     while x < x1:                                    # 3-pt dashes with 2-pt gaps across the word
         page.draw_line(fitz.Point(x, ym), fitz.Point(min(x + 3, x1), ym), width=1.0)
         x += 5
-    assert any(r["chars"] == "deleted" for r in st.native_page_strikes(page, 0))
+    assert any(r["chars"] == "deleted" for r in st.native_page_strikes(ours(page), 0))
 
 
 def test_flat_bezier_strike_detected():
@@ -136,7 +137,7 @@ def test_flat_bezier_strike_detected():
                    fitz.Point(x0 + 2 * (x1 - x0) / 3, ym), fitz.Point(x1, ym))
     sh.finish(width=1.2)
     sh.commit()
-    assert any(r["chars"] == "deleted" for r in st.native_page_strikes(page, 0))
+    assert any(r["chars"] == "deleted" for r in st.native_page_strikes(ours(page), 0))
 
 
 def test_isolated_short_tick_is_not_a_strike():
@@ -147,7 +148,7 @@ def test_isolated_short_tick_is_not_a_strike():
     x0, y0, _, y1 = _word_box(page, "deleted")
     ym = (y0 + y1) / 2
     page.draw_line(fitz.Point(x0, ym), fitz.Point(x0 + 3, ym), width=1.0)
-    assert not any(r["chars"] == "deleted" for r in st.native_page_strikes(page, 0))
+    assert not any(r["chars"] == "deleted" for r in st.native_page_strikes(ours(page), 0))
 
 
 def test_chain_short_merges_within_gap_only():
@@ -229,9 +230,8 @@ def test_batch_multiprocessing_jobs(tmp_path):
     b"not even a pdf header",         # no header at all
 ])
 def test_malformed_pdf_raises_cleanly(data):
-    # pymupdf's FileDataError / EmptyFileError both subclass RuntimeError; the point is a clean,
-    # catchable failure, never a hang, segfault, or bare crash.
-    with pytest.raises(RuntimeError):
+    # the point is a clean, catchable failure, never a hang, segfault, or bare crash.
+    with pytest.raises(st.InvalidPdfError):
         st.detect_pdf(data)
 
 
@@ -264,7 +264,7 @@ def test_byteflip_fuzz_never_hangs_or_crashes():
 def _detect_native(build, width=595, height=842):
     doc = fitz.open()
     build(doc.new_page(width=width, height=height))
-    return st.detect_pdf(doc)
+    return st.detect_pdf(ours(doc))
 
 
 def test_two_column_reads_down_each_column():
@@ -329,7 +329,7 @@ def test_cjk_horizontal_strike_detected():
     x0, y0, x1, y1 = page.get_text("words")[1][:4]        # the middle token
     ym = (y0 + y1) / 2
     page.draw_line(fitz.Point(x0, ym), fitz.Point(x1, ym), width=1.2)
-    recs = st.native_page_strikes(page, 0)
+    recs = st.native_page_strikes(ours(page), 0)
     assert len(recs) == 1 and recs[0]["coverage"] >= 0.7
 
 

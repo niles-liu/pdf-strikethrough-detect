@@ -110,7 +110,7 @@ def page_clean_text(items, drop_overlaid=False):
 
     With `drop_overlaid` (``detect_pdf``'s 'vector' and 'both' native pages), what a partial
     strike leaves of a word also loses the characters U+0336 overlays strike, as
-    ``clean_markdown()`` does: a record reports one span, and overlays outside it stay in its
+    :func:`strip_struck` does: a record reports one span, and overlays outside it stay in its
     ``text`` and in ``markdown``."""
     if drop_overlaid:
         from .native import _drop_overlaid
@@ -135,14 +135,13 @@ def page_clean_text(items, drop_overlaid=False):
 
 
 def strip_struck(md):
-    """Remove ~~struck~~ spans from markdown -> the surviving (non-deleted) text, trimmed:
-    :func:`pdf_strikethrough.native.strip_struck_markdown`, so characters struck with U+0336
-    overlays go too.
+    """Remove ~~struck~~ spans from markdown -> the surviving (non-deleted) text, trimmed.
+    Characters struck with U+0336 overlays go too, with the overlays.
 
     Caveat: text that itself contains a literal '~~' is ambiguous in markdown form; prefer
     :func:`page_clean_text`, which works from the word records and has no such ambiguity."""
     from .native import _strip_struck
-    return _strip_struck(md, emphasis=False).strip()     # this module writes no emphasis markup
+    return _strip_struck(md).strip()     # this module writes no emphasis markup
 
 
 def mark_provenance(md, template="[deleted: {}]"):

@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 
 import pdf_strikethrough as st
-from _synth import _redline_image_png, _synthetic_native_pdf
+from _synth import _redline_image_png, _synthetic_native_pdf, ours
 from test_garbled_text import _broken_pdf
 from test_native_overlay import S, _ov, _page
 
@@ -101,13 +101,13 @@ def test_a_page_subset_lists_only_its_pages():
 
 def test_overlaid_characters_leave_the_rebuilt_clean_text():
     # 'vector' and 'both' drop U+0336-overlaid characters a record's span leaves out of
-    # clean_text; 'flag' keeps them. Each page carries which it did.
+    # clean_text; 'annot' doesn't read overlays. Each page carries which it did.
     noto = pymupdf.Font(script=0)
     if not noto.has_glyph(ord(S)):
         pytest.skip("this PyMuPDF build's Noto Serif has no U+0336")
     doc = _page(noto, f"keep {_ov('a')}b{_ov('cd')}", ("e", "drawn"), " x")
-    for method, dropped in (("vector", True), ("both", True), ("flag", False)):
-        res = st.detect_pdf(doc, method=method, page_words=True)
+    for method, dropped in (("vector", True), ("both", True), ("annot", False)):
+        res = st.detect_pdf(ours(doc), method=method, page_words=True)
         assert res["page_words"][0]["drop_overlaid"] is dropped
         assert st.render_text(res) == _text(res)
 

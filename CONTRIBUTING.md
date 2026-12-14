@@ -9,7 +9,7 @@ PRs are all welcome.
 git clone https://github.com/niles-liu/pdf-strikethrough-detect
 cd pdf-strikethrough-detect
 python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -e ".[dev,markdown]"
+pip install -e ".[dev]"
 ```
 
 ## Running the tests
@@ -40,7 +40,8 @@ crop set and export it, see [`training/README.md`](training/README.md); to expor
 PyTorch checkpoint to ONNX:
 
 ```bash
-pip install -e ".[torch]" onnx       # torch's ONNX exporter imports onnx
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # the CPU build
+pip install onnx                     # torch's ONNX exporter imports it
 python tools/export_model.py --ckpt path/to/strike_verdict_cnn.pt
 ```
 
