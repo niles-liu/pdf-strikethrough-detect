@@ -79,6 +79,7 @@ def test_the_stroke_color_is_c_as_stored(pdfium_page, c, stroke):
     ("<FEFF00C9006C00E8006E0065>", "\xc9l\xe8ne"),      # UTF-16
     ("(\\311l\\350ne)", "\xc9l\xe8ne"),                 # PDFDocEncoding
     ("<EFBBBFC3896C>", "\xc9l"),                        # UTF-8
+    ("<EFBBBFFF41>", "\udcffA"),                        # UTF-8, a byte that is not valid in it
     ("<8090A0>", "•’€"),
     ("(a\\(b\\)c\\n)", "a(b)c\n"),
     ("5", ""), ("/name", ""), ("[1]", ""),

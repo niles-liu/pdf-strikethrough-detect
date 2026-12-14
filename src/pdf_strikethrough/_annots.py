@@ -49,8 +49,14 @@ def _number(v):
 
 
 def _text(v):
+    """A text string's value. One that starts with the UTF-8 byte order mark is UTF-8 (PDF 2.0), a
+    byte that is not valid UTF-8 kept as a lone surrogate (U+DC80 plus the byte): pypdf 6.0 and
+    earlier read such a string as PDFDocEncoding, and 7.3 still does when a byte is not valid."""
     v = _resolved(v)
-    return str(v) if isinstance(v, TextStringObject) else ""
+    if not isinstance(v, TextStringObject):
+        return ""
+    raw = v.get_original_bytes()
+    return raw[3:].decode("utf-8", "surrogateescape") if raw[:3] == b"\xef\xbb\xbf" else str(v)
 
 
 def _times(m, n):
