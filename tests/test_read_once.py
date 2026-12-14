@@ -51,6 +51,11 @@ def test_strikethroughs_in_pdf_reads_each_page_once(builds):
     assert [r["page"] for r in recs] == [0, 1, 2, 3]
 
 
+def test_annot_reads_no_text_on_a_page_without_annotations(builds):
+    assert ps.strikethroughs_in_pdf(_doc(), method="annot") == []
+    assert builds == {"layer": 0, "graphics": 0}
+
+
 def test_reads_past_the_limit_are_made_again(builds, monkeypatch):
     _unsure(monkeypatch)
     held = _backend.open_source(_doc(1))[0]

@@ -1284,6 +1284,10 @@ def native_annot_strikes(page, page_index, *, _words=None, _chars=None, _garbled
     words, character data and garbled words from a caller that has them.
     """
     page = _backend.public_page(page)
+    marked = [(a, rects) for a in page.annotations("StrikeOut") if not a.hidden
+              for rects in [_annot_quad_rects(a)] if rects]
+    if not marked:                             # the words are read only for a page with some
+        return []
     words = page.words() if _words is None else _words
     page_words = [w for w in words if w[4].strip()]
     if not page_words:
@@ -1291,12 +1295,7 @@ def native_annot_strikes(page, page_index, *, _words=None, _chars=None, _garbled
     chars = _chars if _chars is not None else _PageChars(page)
 
     records = {}                               # (bbox_frac, text) -> best record
-    for annot in page.annotations("StrikeOut"):
-        if annot.hidden:
-            continue
-        rects = _annot_quad_rects(annot)
-        if not rects:
-            continue
+    for annot, rects in marked:
         info, stroke = annot.info, annot.stroke
         extra = {"annot_author": info.get("title") or None,
                  "annot_created": info.get("creationDate") or None,
@@ -1382,14 +1381,14 @@ def page_strikes(page, page_index, method="vector", *, _words=None, _garbled=Non
     """
     check_method(method)
     page = _backend.public_page(page)
+    if method == "annot":                     # reads the words only where it needs them
+        return native_annot_strikes(page, page_index, _words=_words, _chars=_chars,
+                                    _garbled=_garbled)
     words = page.words() if _words is None else _words
     chars = _chars if _chars is not None else _PageChars(page)   # one character extraction
     if method == "vector":
         return native_page_strikes(page, page_index, _words=words, _chars=chars,
                                    _garbled=_garbled)
-    if method == "annot":
-        return native_annot_strikes(page, page_index, _words=words, _chars=chars,
-                                    _garbled=_garbled)
     if _garbled is None:
         _garbled = _garbled_words(page, words, chars)
     out = native_page_strikes(page, page_index, _words=words, _chars=chars, _garbled=_garbled)
@@ -1422,7 +1421,7 @@ def native_doc_strikes(doc, method="vector", _kept=None):
     out = []
     for pno in range(doc.page_count):
         page = _page(doc, pno, kept=_kept)
-        out.extend(page_strikes(page, pno, method, _words=page.words()))
+        out.extend(page_strikes(page, pno, method))
     return out
 
 
