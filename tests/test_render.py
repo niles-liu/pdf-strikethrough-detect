@@ -103,6 +103,83 @@ def test_an_image_drawn_pixel_for_pixel_renders_as_mupdf_does(pdfium):
     assert (page.render(72, True) == _graphics._gray(page.render(72, False))).all()
 
 
+def _scan(px, cm, media, rotate=0):
+    """A page drawing gray image `px` with `cm`, as a scan's page draws its image."""
+    pdf = _Pdf()
+    h, w = px.shape
+    img = pdf.add(f"<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace "
+                  f"/DeviceGray /BitsPerComponent 8 /Length {px.size} >>\nstream\n".encode()
+                  + px.tobytes() + b"\nendstream")
+    return pdf.build([(f"q {cm} cm /Im0 Do Q", f"/Rotate {rotate}")], media=media,
+                     xobjects=f"/Im0 {img} 0 R")
+
+
+_NOISE = np.random.default_rng(7).integers(0, 256, (1280, 30), dtype=np.uint8)
+
+
+@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
+@pytest.mark.parametrize("cm", ["10.8 0 0 460.80003 0 0", "-10.8 0 0 460.80003 10.8 0"])
+def test_an_image_a_hair_off_whole_pixels_is_copied(pdfium, rotate, cm):
+    # 1280 rows on a 460.8 pt page at 200 dpi, drawn 460.80003 pt high (the single-precision step
+    # above, as a writer working in single precision leaves a scan): MuPDF copies it pixel for
+    # pixel however the page turns, mirrored too (checked on these pages); PDFium alone resamples
+    # it at /Rotate 0 and 270
+    page = pdfium(_scan(_NOISE, cm, "[0 0 10.8 460.8]", rotate))
+    px = _NOISE[:, ::-1] if cm.startswith("-") else _NOISE
+    want = np.rot90(px, k=-(rotate // 90))
+    assert (page.render(200, True) == want).all()
+    assert (page.render(200, False) == want[..., None]).all()
+
+
+@pytest.mark.parametrize("past, copied", [
+    (0.0005, True), (0.00095, True),     # within 0.001 px of the pixel: drawn on it
+    (0.002, False), (0.01, False),       # further: left to PDFium, which resamples (MuPDF too)
+    (-0.4, True),                        # inside the pixel: PDFium copies it (what a move uses)
+])
+@pytest.mark.parametrize("edge", ["left", "right", "top", "bottom"])
+def test_how_far_off_a_pixel_an_image_is_still_copied(pdfium, edge, past, copied):
+    # 30 x 40 image meant for pixels (100, 100) to (130, 140) at 200 dpi on a 288 pt page, one edge
+    # moved `past` px outward. Every edge alike; MuPDF's choice here follows its own
+    # single-precision arithmetic (on these pages it copies only two of the cases copied here)
+    px = _NOISE[:40]
+    x0, x1, y0, y1 = 100.0, 130.0, 100.0, 140.0
+    if edge == "left":
+        x0 -= past
+    elif edge == "right":
+        x1 += past
+    elif edge == "top":
+        y0 -= past
+    else:
+        y1 += past
+    pt = 72 / 200
+    cm = f"{(x1 - x0) * pt:.9f} 0 0 {(y1 - y0) * pt:.9f} {x0 * pt:.9f} {(800 - y1) * pt:.9f}"
+    got = pdfium(_scan(px, cm, "[0 0 216 288]")).render(200, True)
+    want = np.full((800, 600), 255, np.uint8)
+    want[100:140, 100:130] = px
+    assert (got == want).all() == copied
+
+
+def test_the_render_puts_a_moved_image_back(pdfium):
+    import pypdfium2.raw as R
+    page = pdfium(_scan(_NOISE, "10.8 0 0 460.80003 0 0", "[0 0 10.8 460.8]"))
+    raw = page._painted_page()
+
+    def matrices():
+        out = []
+        for i in range(R.FPDFPage_CountObjects(raw.raw)):
+            m = R.FS_MATRIX()
+            R.FPDFPageObj_GetMatrix(R.FPDFPage_GetObject(raw.raw, i), m)
+            out.append((m.a, m.b, m.c, m.d, m.e, m.f))
+        return out
+    before = matrices()
+    assert len(_graphics._snaps(raw, page._frame(), 200 / 72)) == 1
+    page.render(200, True)
+    assert matrices() == before
+    # and a scaled image, or one already on its pixels, is not moved
+    assert _graphics._snaps(raw, page._frame(), 100 / 72) == []
+    assert _graphics._snaps(raw, page._frame(), 72 / 72) == []
+
+
 def test_render_draws_annotations_as_mupdf_paints_them(pdfium):
     pdf = _Pdf()
     ap = pdf.stream("0 g 0 0 100 10 re f", "/Type /XObject /Subtype /Form /BBox [0 0 100 10] ")
