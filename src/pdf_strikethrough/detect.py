@@ -114,6 +114,9 @@ def _enforce_limits(n_pages, mpix, max_pages, max_mpix, at_least=False):
         raise LimitExceededError("max_mpix", mpix, max_mpix, at_least)
 
 
+_PASSWORD_PDFIUM = "PDF is password-protected; save a decrypted copy before processing"
+
+
 def _raise_if_encrypted(doc):
     """The single encryption gate for the whole package (open_pdf and detect_pdf both route
     through it). Gates on ``is_encrypted``, which a successful ``doc.authenticate(password)``
@@ -232,6 +235,10 @@ def _settle_page_count(doc):
     outer = sys.exc_info()[1]
     doc = _backend.doc(doc)
     first = doc.note is None
+    if doc.opened_by_pdfium:     # PDFium and pypdf opened it: the page tree is settled already
+        if first:
+            doc.note = (doc.page_count, doc.tree_notes)
+        return
     claimed = _claimed_pages(doc) if first else None
     try:
         if doc.page_count:
@@ -323,6 +330,17 @@ def _open_doc(source, walk=True):
         except _backend.FileDataError as e:               # EmptyFileError too
             _drop_frames(e, outer)
             raise InvalidPdfError(f"not a readable PDF: MuPDF cannot open it ({e})") from e
+        except _backend.Unreadable as e:                  # PDFium (DOCUMENT_LIBRARY) from here
+            _drop_frames(e, outer)
+            if e.image:
+                raise InvalidPdfError(f"not a PDF: it reads as an image ({e.image}); for an "
+                                      "image use detect_image_file") from e
+            raise InvalidPdfError(f"not a readable PDF: it cannot be opened ({e})") from e
+        except _backend.BrokenTree as e:
+            _drop_frames(e, outer)
+            raise InvalidPdfError(f"not a readable PDF: its page tree is broken ({e})") from e
+        except _backend.NeedsPassword:
+            raise EncryptedPdfError(_PASSWORD_PDFIUM) from None
         owned = True
     try:
         if owned and not doc.is_pdf:       # MuPDF opens image bytes as an image, even as "pdf"
@@ -1481,7 +1499,8 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
             warns.append(note)
         repaired = doc.is_repaired
         if repaired:
-            msg = ("the PDF is damaged and MuPDF repaired it to open it; text or drawings may be "
+            who = "was repaired" if doc.opened_by_pdfium else "MuPDF repaired it"
+            msg = (f"the PDF is damaged and {who} to open it; text or drawings may be "
                    "missing, so a page with no strikes found is not proof that it has none")
             _warnings.warn(msg, stacklevel=2)
             warns.append(msg)
