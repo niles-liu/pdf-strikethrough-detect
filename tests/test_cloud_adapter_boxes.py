@@ -3,8 +3,8 @@
 document. A page where most boxes lie past 1.5, as with boxes in the wrong units, still raises.
 A page with no usable words, as a blank scanned page has, comes back with an empty word list.
 The payloads are synthetic, in each service's result shape; nothing calls a service."""
-import pymupdf
 import pytest
+from _pdfgen import GRAY, Doc, Pixmap, Rect
 
 import pdf_strikethrough as st
 from pdf_strikethrough.ocr import Word, words_from_azure_di, words_from_docai, words_from_textract
@@ -159,16 +159,16 @@ def test_a_page_is_clamped_unless_most_of_its_boxes_lie_past_1_5():
 def _scanned_struck_line():
     """An image-only PDF of 'keep struck' with 'struck' struck through, and its words plus a third,
     'tail', whose box runs from x 0.778 to 1.569, past the 1.5 that Word refuses."""
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=300, height=120)
     page.insert_text((20, 60), "keep struck", fontsize=20)
     W, H = page.rect.width, page.rect.height
     words = [(w[4], (w[0] / W, w[1] / H, w[2] / W, w[3] / H)) for w in page.get_text("words")]
     _, (x0, y0, x1, y1) = words[1]
     page.draw_line((x0 * W, (y0 + y1) / 2 * H), (x1 * W, (y0 + y1) / 2 * H), width=1.5)
-    png = page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY).tobytes("png")
-    scan = pymupdf.open()
-    scan.new_page(width=W, height=H).insert_image(pymupdf.Rect(0, 0, W, H), stream=png)
+    png = page.get_pixmap(dpi=200, colorspace=GRAY).tobytes("png")
+    scan = Doc()
+    scan.new_page(width=W, height=H).insert_image(Rect(0, 0, W, H), stream=png)
     return scan.tobytes(), words + [("tail", (0.778, y0, 1.569, y1))]
 
 
@@ -198,13 +198,11 @@ def _scan_with_a_blank_page():
     """The struck-line scan, a blank scanned page, then the struck line again, and each page's
     words (none on the blank page)."""
     one, words = _scanned_struck_line()
-    src, scan = pymupdf.open(stream=one), pymupdf.open()
-    scan.insert_pdf(src)
-    blank = scan.new_page(width=src[0].rect.width, height=src[0].rect.height)
-    white = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 60, 24), False)
-    white.set_rect(white.irect, (255,))
-    blank.insert_image(blank.rect, pixmap=white)
-    scan.insert_pdf(src)
+    scan = Doc()
+    scan.insert_pdf(one)
+    blank = scan.new_page(width=300, height=120)            # the struck-line page's size
+    blank.insert_image(blank.rect, pixmap=Pixmap.filled(60, 24, 255))
+    scan.insert_pdf(one)
     return scan.tobytes(), [words[:2], [], words[:2]]
 
 

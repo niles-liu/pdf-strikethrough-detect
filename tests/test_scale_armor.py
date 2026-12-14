@@ -8,8 +8,8 @@ mode, malformed-PDF robustness (R-hostile), and layout reading-order edge cases
 import json
 
 import numpy as np
-import pymupdf as fitz
 import pytest
+from _pdfgen import Doc, Point, Rect
 
 import pdf_strikethrough as st
 from pdf_strikethrough import __main__ as cli
@@ -28,11 +28,11 @@ def _word_box(page, word):
 def _solid_strike(page, word, width=1.0):
     x0, y0, x1, y1 = _word_box(page, word)
     ym = (y0 + y1) / 2
-    page.draw_line(fitz.Point(x0, ym), fitz.Point(x1, ym), width=width)
+    page.draw_line(Point(x0, ym), Point(x1, ym), width=width)
 
 
 def _one_page(build, width=400, height=200):
-    doc = fitz.open()
+    doc = Doc()
     build(doc.new_page(width=width, height=height))
     return doc
 
@@ -69,7 +69,7 @@ def test_downsample_gray_noop_at_reference_dpi():
 def test_huge_mediabox_page_does_not_oom():
     # a 40000x40000-pt page must be handled without allocating a gigapixel raster (it classifies
     # blank here; the point is that detect_pdf returns promptly instead of hanging / OOMing)
-    doc = fitz.open()
+    doc = Doc()
     doc.new_page(width=40000, height=40000)
     res = st.detect_pdf(ours(doc))
     assert res["n_struck_final"] == 0
@@ -78,13 +78,13 @@ def test_huge_mediabox_page_does_not_oom():
 def _over_budget_scan(side=1440):
     """A scanned page `side` pt square (an image over the whole page; 1440 pt is 20 in, 16 Mpix at
     200 dpi) of 60 pt text with "struck" struck, and its words."""
-    src = fitz.open()
+    src = Doc()
     sp = src.new_page(width=side, height=side)
     sp.insert_text((100, 700), "keep this struck word", fontsize=60)
     _solid_strike(sp, "struck", width=2.0)
     words = [Word(w[4], (w[0] / side, w[1] / side, w[2] / side, w[3] / side))
              for w in sp.get_text("words")]
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=side, height=side)
     page.insert_image(page.rect, pixmap=sp.get_pixmap(dpi=100))
     return doc, words
@@ -122,7 +122,7 @@ def test_dashed_strike_is_chained_and_detected():
     x0, y0, x1, y1 = _word_box(page, "deleted")
     ym, x = (y0 + y1) / 2, x0
     while x < x1:                                    # 3-pt dashes with 2-pt gaps across the word
-        page.draw_line(fitz.Point(x, ym), fitz.Point(min(x + 3, x1), ym), width=1.0)
+        page.draw_line(Point(x, ym), Point(min(x + 3, x1), ym), width=1.0)
         x += 5
     assert any(r["chars"] == "deleted" for r in st.native_page_strikes(ours(page), 0))
 
@@ -133,8 +133,8 @@ def test_flat_bezier_strike_detected():
     x0, y0, x1, y1 = _word_box(page, "deleted")
     ym = (y0 + y1) / 2
     sh = page.new_shape()
-    sh.draw_bezier(fitz.Point(x0, ym), fitz.Point(x0 + (x1 - x0) / 3, ym),
-                   fitz.Point(x0 + 2 * (x1 - x0) / 3, ym), fitz.Point(x1, ym))
+    sh.draw_bezier(Point(x0, ym), Point(x0 + (x1 - x0) / 3, ym),
+                   Point(x0 + 2 * (x1 - x0) / 3, ym), Point(x1, ym))
     sh.finish(width=1.2)
     sh.commit()
     assert any(r["chars"] == "deleted" for r in st.native_page_strikes(ours(page), 0))
@@ -147,7 +147,7 @@ def test_isolated_short_tick_is_not_a_strike():
     page = doc[0]
     x0, y0, _, y1 = _word_box(page, "deleted")
     ym = (y0 + y1) / 2
-    page.draw_line(fitz.Point(x0, ym), fitz.Point(x0 + 3, ym), width=1.0)
+    page.draw_line(Point(x0, ym), Point(x0 + 3, ym), width=1.0)
     assert not any(r["chars"] == "deleted" for r in st.native_page_strikes(ours(page), 0))
 
 
@@ -166,7 +166,7 @@ def test_cover_rows_file_a_tall_fill_only_where_strokes_run():
     # strokes 2e7 pt apart under one fill spanning them: the fill is filed in the two bands that
     # hold a stroke, not in the 2.5 million between them
     strokes = [(0, 100, y, (0, 0, 0), 1.0, 100, False, 0) for y in (-1e7, 1e7)]
-    rows = st.native._cover_rows([(1, "f", fitz.Rect(0, -1e7, 100, 1e7), True)], strokes)
+    rows = st.native._cover_rows([(1, "f", Rect(0, -1e7, 100, 1e7), True)], strokes)
     assert sorted(rows) == [round(-1e7 / st.native.COVER_ROW), round(1e7 / st.native.COVER_ROW)]
 
 
@@ -262,7 +262,7 @@ def test_byteflip_fuzz_never_hangs_or_crashes():
 
 # ===== R-layout (reading-order edge cases) ====================================================
 def _detect_native(build, width=595, height=842):
-    doc = fitz.open()
+    doc = Doc()
     build(doc.new_page(width=width, height=height))
     return st.detect_pdf(ours(doc))
 
@@ -322,13 +322,13 @@ def test_cjk_horizontal_strike_detected():
     # A horizontal strike over horizontally-set CJK text is detected by the vector path: strikes
     # stay horizontal regardless of script (vertical writing modes remain out of scope). Glosses:
     # 合同 = "contract", 已删除 = "deleted", 条款 = "clause".
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=400, height=200)
     page.insert_text((50, 100), "合同 已删除 条款",
                      fontsize=16, fontname="china-s")
     x0, y0, x1, y1 = page.get_text("words")[1][:4]        # the middle token
     ym = (y0 + y1) / 2
-    page.draw_line(fitz.Point(x0, ym), fitz.Point(x1, ym), width=1.2)
+    page.draw_line(Point(x0, ym), Point(x1, ym), width=1.2)
     recs = st.native_page_strikes(ours(page), 0)
     assert len(recs) == 1 and recs[0]["coverage"] >= 0.7
 

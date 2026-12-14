@@ -58,7 +58,8 @@ dependencies = [
 rapidocr = ["rapidocr>=3.2", "onnxruntime>=1.18"]   # free, pip-only scanned-word OCR backend
                                                     # (>=3.2: nested word_results shape)
 tesseract = ["pytesseract>=0.3.10"]    # needs the tesseract system binary too
-dev = ["pytest>=7.0", "ruff==0.17.5"]   # tests + the linter CONTRIBUTING/CI run (pinned == CI)
+dev = ["pytest>=7.0", "ruff==0.17.5",   # tests + the linter CONTRIBUTING/CI run (pinned == CI)
+       "reportlab>=5"]                  # writes the tests' PDFs (tests/_pdfgen.py)
 
 [project.scripts]
 pdf-strikethrough = "pdf_strikethrough.__main__:main"
@@ -80,7 +81,7 @@ cache-keys = [{ file = "pyproject.toml" }, { file = "src/pdf_strikethrough/__ini
 [tool.pytest.ini_options]
 # The package's tests; benchmarks/frontier/tests run in that folder's own environment (its README).
 testpaths = ["tests"]
-pythonpath = ["tests"]   # the tests import their shared helpers from tests/_synth.py
+pythonpath = ["tests"]   # the tests import their shared helpers (tests/_synth.py, _pdfgen.py)
 
 [tool.ruff]
 line-length = 100        # the codebase targets ~99 cols

@@ -186,21 +186,17 @@ def test_a_shading_pattern_fill_reads_as_a_white_fill():
 
 
 def test_the_backend_switch_reads_the_page_through_pdfium(monkeypatch):
-    """A struck word reads the same through either library, paint order included."""
-    import pymupdf
+    """A struck word reads through PDFium as through MuPDF (pinned), paint order included."""
     content = ("BT /H 12 Tf 100 700 Td (Struck) Tj ET 1 0 0 RG 99 704 m 140 704 l S "
                "1 g 98 640 50 30 re f BT /H 12 Tf 100 650 Td (Covered) Tj ET")
     data = _Pdf().build([content])
-    found = {}
-    for lib in ("mupdf", "pdfium"):
-        monkeypatch.setattr(_backend, "GRAPHICS_LIBRARY", lib)
-        page = _backend.Page(pymupdf.open(stream=data, filetype="pdf")[0])
-        recs = native.page_strikes(page, 0)
-        found[lib] = [(r["text"], r["coverage"]) for r in recs]
-        assert page.has_drawings()
-        assert [k for k, _ in page.paint_log()] == [
-            "fill-text", "stroke-path", "fill-path", "fill-text"]
-    assert found["pdfium"] == found["mupdf"] == [("Struck", 1.0)]
+    for switch in ("TEXT_LIBRARY", "GRAPHICS_LIBRARY", "DOCUMENT_LIBRARY"):
+        monkeypatch.setattr(_backend, switch, "pdfium")
+    page = _backend.open_source(data)[0]
+    assert [(r["text"], r["coverage"]) for r in native.page_strikes(page, 0)] == [("Struck", 1.0)]
+    assert page.has_drawings()
+    assert [k for k, _ in page.paint_log()] == [
+        "fill-text", "stroke-path", "fill-path", "fill-text"]
 
 
 # ---- annotations: MuPDF paints their appearances after the page's content ----------------------
@@ -326,9 +322,8 @@ def test_annotations_in_a_rotated_and_cropped_page_read_like_its_content():
 
 
 def test_the_backend_reads_annotations_as_mupdf_paints_them(monkeypatch):
-    """Both libraries read the same annotated page alike: a struck word under a StrikeOut's
-    appearance, a NoView one and a Link's appearance left out, widgets painted last."""
-    import pymupdf
+    """The annotated page reads through PDFium as through MuPDF (pinned): a struck word under a
+    StrikeOut's appearance, a NoView one and a Link's appearance left out, widgets painted last."""
     content = PAGE_TEXT + " BT /H 12 Tf 100 600 Td (struck words) Tj ET"
 
     def strike(x0, x1, y=600, **kw):     # a red line 4 pt up, across the box
@@ -341,13 +336,10 @@ def test_the_backend_reads_annotations_as_mupdf_paints_them(monkeypatch):
                        strike(100, 150, y=700, flags=4 | 32),        # NoView, over 'page text'
                        {**strike(140, 200), "sub": "Link"}],         # a Link's, over 'words'
                       content=content)
-    seen = {}
-    for lib in ("mupdf", "pdfium"):
-        monkeypatch.setattr(_backend, "GRAPHICS_LIBRARY", lib)
-        monkeypatch.setattr(_backend, "TEXT_LIBRARY", lib)
-        page = _backend.Page(pymupdf.open(stream=data, filetype="pdf")[0])
-        seen[lib] = ([k for k, _ in page.paint_log()], [w[4] for w in page.words()],
-                     [(r["text"], r["coverage"]) for r in native.page_strikes(page, 0)])
-    assert seen["pdfium"] == seen["mupdf"]
-    assert seen["mupdf"] == (["fill-text", "fill-text", "stroke-path", "fill-text"],
-                             ["page", "text", "struck", "words", "field"], [("struck", 1.0)])
+    for switch in ("TEXT_LIBRARY", "GRAPHICS_LIBRARY", "DOCUMENT_LIBRARY"):
+        monkeypatch.setattr(_backend, switch, "pdfium")
+    page = _backend.open_source(data)[0]
+    seen = ([k for k, _ in page.paint_log()], [w[4] for w in page.words()],
+            [(r["text"], r["coverage"]) for r in native.page_strikes(page, 0)])
+    assert seen == (["fill-text", "fill-text", "stroke-path", "fill-text"],
+                    ["page", "text", "struck", "words", "field"], [("struck", 1.0)])

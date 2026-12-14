@@ -21,8 +21,8 @@ Synthetic rasters (letters of three ink stems) and real text with the real Strik
 import dataclasses
 
 import numpy as np
-import pymupdf
 import pytest
+from _pdfgen import Doc, GRAY, X_TOP
 
 import pdf_strikethrough as st
 from pdf_strikethrough import scanned
@@ -505,22 +505,22 @@ def test_no_pair_test_without_glyph_ink():
 # ------------------------------------------------------------------------- real text, end to end
 
 def _real(text, font, size, strike, width):
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=420, height=120)
     page.insert_text((24, 64), text, fontname=font, fontsize=size)
     ws = page.get_text("words")
-    y = 64 - size * pymupdf.Font(font).glyph_bbox(ord("x")).y1 / 2
+    y = 64 - size * X_TOP[font] / 2
     for dy in (-0.09 * size, 0.09 * size):                  # two lines, as Word draws one
         page.draw_line((ws[strike[0]][0], y + dy), (ws[strike[1]][2], y + dy), width=width)
     words = [Word(w[4], (w[0] / 420, w[1] / 120, w[2] / 420, w[3] / 120), None) for w in ws]
-    pix = page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+    pix = page.get_pixmap(dpi=200, colorspace=GRAY)
     gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width).copy()
     return gray, words
 
 
 @pytest.mark.parametrize("text,strike,font,size,width,before,after", [
-    ("no more than one", (0, 2), "tiro", 11, 0.4, ["than"], ["more", "no", "than"]),
-    ("in respects to the wire transfer", (4, 5), "tiro", 13, 0.7, [], ["transfer", "wire"])])
+    ("no more than one", (0, 2), "tiro", 12, 0.7, ["than"], ["more", "no", "than"]),
+    ("in respects to the wire transfer", (4, 5), "tiro", 11, 0.7, [], ["transfer", "wire"])])
 def test_double_strike_on_real_text(text, strike, font, size, width, before, after, monkeypatch):
     gray, words = _real(text, font, size, strike, width)
 

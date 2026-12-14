@@ -1,9 +1,10 @@
 """Smoke tests: imports, model load, OCR-free geometry, and the scanned word-level path."""
 import numpy as np
+from _pdfgen import ANNOT_HIDDEN, Doc, Pixmap, Point, Rect
 import pdf_strikethrough as st
 from pdf_strikethrough.ocr import Word
 from pdf_strikethrough.scanned import ScanConfig
-from _synth import _mixed_native_scanned_pdf, _synthetic_native_pdf, ours
+from _synth import _mixed_native_scanned_pdf, _reopen, _synthetic_native_pdf, ours
 
 
 def test_model_loads():
@@ -85,21 +86,20 @@ def test_native_vector_and_both_on_synthetic_pdf():
 
 
 def test_detect_pdf_extracts_words_once_per_native_page(monkeypatch):
-    """Under method='both', a native page extracts get_text('words') once and threads
-    it through the vector + flag detectors and the markdown match, instead of re-extracting per
-    call (was up to four extractions/page). classify's own light-image-branch extraction is the
-    only other one, so the page totals two, not four."""
-    import pymupdf
+    """Under method='both', a native page reads its words once and threads them through the
+    vector + flag detectors and the markdown match, instead of re-reading them per call (was up
+    to four reads/page). classify's own light-image-branch read is the only other one, so the
+    page totals two, not four."""
+    from pdf_strikethrough import _backend
     doc = _synthetic_native_pdf()
     calls = {"words": 0}
-    orig = pymupdf.Page.get_text
+    orig = _backend.Page.words
 
-    def counting(self, *a, **k):
-        if (a and a[0] == "words") or k.get("option") == "words":
-            calls["words"] += 1
-        return orig(self, *a, **k)
+    def counting(self):
+        calls["words"] += 1
+        return orig(self)
 
-    monkeypatch.setattr(pymupdf.Page, "get_text", counting)
+    monkeypatch.setattr(_backend.Page, "words", counting)
     res = st.detect_pdf(ours(doc), method="both")
     assert res["n_struck_final"] == 2
     assert calls["words"] == 2      # classify (1) + one threaded per-page extraction (1)
@@ -189,23 +189,22 @@ def test_dpi_scaling_still_detects():
 
 
 def _strikeout_annot_doc(update=True, hidden=False):
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=400, height=200)
     page.insert_text((50, 100), "keep deleted text here", fontsize=12)
-    r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
+    r = {w[4]: Rect(w[:4]) for w in page.get_text("words")}["deleted"]
     annot = page.add_strikeout_annot(r)
     if hidden:
-        annot.set_flags(fitz.PDF_ANNOT_IS_HIDDEN)
+        annot.set_flags(ANNOT_HIDDEN)
     if update:
         annot.update()
     return doc, page
 
 
 def test_acrobat_strikeout_annotation_is_detected():
-    """The default vector path catches Acrobat /StrikeOut annotations only because PyMuPDF
-    flows their appearance streams through get_drawings(); nothing else pins that, so an
-    upstream change could silently remove the recall. Pinned with and without annot.update();
+    """The default vector path catches Acrobat /StrikeOut annotations only because their
+    appearance streams are read with the page's drawings; nothing else pins that, so a change
+    there could silently remove the recall. Pinned with and without annot.update();
     `method='annot'` reads the annotations themselves."""
     for update in (True, False):
         doc, page = _strikeout_annot_doc(update=update)
@@ -253,15 +252,14 @@ def test_std_crop_handles_uint16_crop():
 
 
 def test_rotated_page_bbox_in_unit_range():
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=595, height=842)
     page.insert_text((72, 700), "keep gone here", fontsize=12)
-    words = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}
+    words = {w[4]: Rect(w[:4]) for w in page.get_text("words")}
     r = words["gone"]
-    page.draw_line(fitz.Point(r.x0, (r.y0 + r.y1) / 2), fitz.Point(r.x1, (r.y0 + r.y1) / 2))
+    page.draw_line(Point(r.x0, (r.y0 + r.y1) / 2), Point(r.x1, (r.y0 + r.y1) / 2))
     page.set_rotation(90)
-    rot = fitz.open("pdf", doc.tobytes())
+    rot = _reopen(doc)
     doc.close()
     recs = st.strikethroughs_in_pdf(ours(rot))
     assert [x["text"] for x in recs] == ["gone"]
@@ -273,13 +271,12 @@ def test_rotated_page_bbox_in_unit_range():
 
 def test_sparse_native_page_not_dropped():
     """Pages with <5 words (signature pages etc.) used to be misrouted to blank/scanned."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page()
     page.insert_text((72, 100), "delete this now", fontsize=12)
-    words = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}
+    words = {w[4]: Rect(w[:4]) for w in page.get_text("words")}
     r = words["delete"]
-    page.draw_line(fitz.Point(r.x0, (r.y0 + r.y1) / 2), fitz.Point(r.x1, (r.y0 + r.y1) / 2))
+    page.draw_line(Point(r.x0, (r.y0 + r.y1) / 2), Point(r.x1, (r.y0 + r.y1) / 2))
     res = st.detect_pdf(ours(doc))
     assert res["page_sources"] == ["native"]
     assert res["n_struck_final"] == 1 and res["clean_text"] == "this now"
@@ -287,9 +284,8 @@ def test_sparse_native_page_not_dropped():
 
 
 def test_encrypted_pdf_raises_dedicated_error():
-    import pymupdf as fitz
     doc = _synthetic_native_pdf()
-    data = doc.tobytes(encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="secret")
+    data = doc.tobytes(user_pw="secret")
     doc.close()
     for fn in (st.detect_pdf, st.strikethroughs_in_pdf):
         try:
@@ -399,16 +395,15 @@ def test_rapidocr_backend_reads_a_bare_word_triple_as_a_one_word_line():
 def test_invisible_stroke_is_not_a_strike():
     """A white / opacity-0 line leaves no ink; the vector detector must not confirm it as a
     strike (it accepted paths on geometry alone before)."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=500, height=200)
     page.insert_text((50, 100), "keep deleted text here", fontsize=12)
-    words = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}
+    words = {w[4]: Rect(w[:4]) for w in page.get_text("words")}
     rd, rt = words["deleted"], words["text"]
-    page.draw_line(fitz.Point(rd.x0, (rd.y0 + rd.y1) / 2),          # black, real strike
-                   fitz.Point(rd.x1, (rd.y0 + rd.y1) / 2), width=1.0)
-    page.draw_line(fitz.Point(rt.x0, (rt.y0 + rt.y1) / 2),          # white, invisible
-                   fitz.Point(rt.x1, (rt.y0 + rt.y1) / 2), width=1.0, color=(1, 1, 1))
+    page.draw_line(Point(rd.x0, (rd.y0 + rd.y1) / 2),          # black, real strike
+                   Point(rd.x1, (rd.y0 + rd.y1) / 2), width=1.0)
+    page.draw_line(Point(rt.x0, (rt.y0 + rt.y1) / 2),          # white, invisible
+                   Point(rt.x1, (rt.y0 + rt.y1) / 2), width=1.0, color=(1, 1, 1))
     assert sorted(r["text"] for r in st.native_page_strikes(ours(page), 0)) == ["deleted"]
     doc.close()
 
@@ -416,15 +411,14 @@ def test_invisible_stroke_is_not_a_strike():
 def test_grazing_overshoot_does_not_strike_the_neighbor():
     """A strike over one word that overshoots a little into the next strikes only the one word,
     in 'both' too."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=500, height=200)
     page.insert_text((50, 100), "keep deleted text here", fontsize=12)
-    words = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}
+    words = {w[4]: Rect(w[:4]) for w in page.get_text("words")}
     rd, rt = words["deleted"], words["text"]
     ym = (rd.y0 + rd.y1) / 2
-    page.draw_line(fitz.Point(rd.x0, ym),
-                   fitz.Point(rt.x0 + 0.10 * (rt.x1 - rt.x0), ym), width=1.0)   # ~10% overshoot
+    page.draw_line(Point(rd.x0, ym),
+                   Point(rt.x0 + 0.10 * (rt.x1 - rt.x0), ym), width=1.0)   # ~10% overshoot
     assert sorted(r["text"] for r in st.page_strikes(ours(page), 0, "both")) == ["deleted"]
     doc.close()
 
@@ -453,16 +447,14 @@ def test_sloped_strike_attributes_to_every_word():
 def test_full_bleed_background_image_page_is_native():
     """A born-digital page with a full-bleed background image must stay native (image coverage is
     unioned, and visible text over real drawings beats the image) and still detect its strike."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=595, height=842)
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 60, 84))
-    pix.set_rect(pix.irect, (235, 235, 235))            # light-gray full-bleed background image
+    pix = Pixmap.filled(60, 84, 235, n=3)               # light-gray full-bleed background image
     page.insert_image(page.rect, pixmap=pix)
     page.insert_text((72, 100), "keep deleted here", fontsize=12)
-    words = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}
+    words = {w[4]: Rect(w[:4]) for w in page.get_text("words")}
     r = words["deleted"]
-    page.draw_line(fitz.Point(r.x0, (r.y0 + r.y1) / 2), fitz.Point(r.x1, (r.y0 + r.y1) / 2))
+    page.draw_line(Point(r.x0, (r.y0 + r.y1) / 2), Point(r.x1, (r.y0 + r.y1) / 2))
     assert st.classify_page_source(ours(page)) == "native"
     res = st.detect_pdf(ours(doc))
     assert res["page_sources"] == ["native"] and res["n_struck_final"] == 1
@@ -472,13 +464,11 @@ def test_full_bleed_background_image_page_is_native():
 def test_repeated_image_does_not_inflate_coverage():
     """Summing image bboxes made the same small image placed many times read as a full-page scan;
     the coarse-grid union keeps a text page with a repeated logo classified 'native'."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=595, height=842)
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 20, 20))
-    pix.set_rect(pix.irect, (200, 200, 200))
+    pix = Pixmap.filled(20, 20, 200, n=3)
     for x in (50, 250, 450):                            # 3 copies of one small logo (~same area 3x)
-        page.insert_image(fitz.Rect(x, 40, x + 120, 160), pixmap=pix)
+        page.insert_image(Rect(x, 40, x + 120, 160), pixmap=pix)
     page.insert_text((72, 400), "plenty of real body text here", fontsize=12)
     assert st.classify_page_source(ours(page)) == "native"
     doc.close()
@@ -522,19 +512,21 @@ def test_cli_writes_non_cp1252_output_without_crashing(tmp_path, monkeypatch):
     assert json.loads(js.read_text(encoding="utf-8"))["words"][0]["text"] == nonlatin
 
 
-def test_authenticated_encrypted_pdf_detects():
-    """A doc encrypted then authenticated keeps needs_pass truthy but is_encrypted=False; the gate
-    now lets it through, so the recover-and-retry workflow the error message recommends works."""
-    import pymupdf as fitz
-    doc = _synthetic_native_pdf()
-    data = doc.tobytes(encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="secret")
-    doc.close()
-    enc = fitz.open("pdf", data)
-    assert enc.needs_pass and enc.authenticate("secret") and not enc.is_encrypted
-    res = st.detect_pdf(ours(enc))
+def test_decrypted_copy_of_an_encrypted_pdf_detects():
+    """The way past EncryptedPdfError its message gives, a decrypted copy of the file (here
+    written by pypdf with the password), reads as the file would."""
+    import io
+
+    import pypdf
+    data = _synthetic_native_pdf().tobytes(user_pw="secret")
+    reader = pypdf.PdfReader(io.BytesIO(data))
+    assert reader.is_encrypted and reader.decrypt("secret")
+    buf = io.BytesIO()
+    pypdf.PdfWriter(clone_from=reader).write(buf)
+    res = st.detect_pdf(buf.getvalue())
     assert res["n_struck_final"] == 2
-    assert sorted(r["text"] for r in st.strikethroughs_in_pdf(ours(enc))) == ["deleted", "text"]
-    enc.close()
+    assert sorted(r["text"] for r in st.strikethroughs_in_pdf(buf.getvalue())) == ["deleted",
+                                                                                   "text"]
 
 
 def test_missing_ocr_skip_keeps_native_results():
@@ -600,15 +592,14 @@ def test_strikethroughs_in_pdf_no_warning_when_all_native():
 
 def _three_page_native_pdf():
     """Pages 0 and 2 carry a strike; page 1 is clean."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     for pno in range(3):
         page = doc.new_page(width=595, height=842)
         page.insert_text((72, 100), "keep deleted text here", fontsize=12)
         if pno != 1:
-            r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
-            page.draw_line(fitz.Point(r.x0, (r.y0 + r.y1) / 2),
-                           fitz.Point(r.x1, (r.y0 + r.y1) / 2))
+            r = {w[4]: Rect(w[:4]) for w in page.get_text("words")}["deleted"]
+            page.draw_line(Point(r.x0, (r.y0 + r.y1) / 2),
+                           Point(r.x1, (r.y0 + r.y1) / 2))
     return doc
 
 
@@ -804,13 +795,12 @@ def test_detect_pdf_method_alias_deprecated_but_honored():
 def test_vector_records_carry_stroke_color_and_width():
     """Native vector records report the dominant contributing stroke's color + width
     (RGB in [0,1], width in pt); pen-color conventions are evidence in legal review."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=595, height=842)
     page.insert_text((72, 100), "keep deleted here", fontsize=12)
-    r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
+    r = {w[4]: Rect(w[:4]) for w in page.get_text("words")}["deleted"]
     ym = (r.y0 + r.y1) / 2
-    page.draw_line(fitz.Point(r.x0, ym), fitz.Point(r.x1, ym), width=1.5, color=(1, 0, 0))
+    page.draw_line(Point(r.x0, ym), Point(r.x1, ym), width=1.5, color=(1, 0, 0))
     rec = st.native_page_strikes(ours(page), 0)[0]
     assert rec["stroke_color"] == (1.0, 0.0, 0.0)
     assert rec["stroke_width"] == 1.5
@@ -820,13 +810,12 @@ def test_vector_records_carry_stroke_color_and_width():
 def test_vector_filled_bar_reports_fill_color():
     """A strike drawn as a thin FILLED bar reports the fill paint as stroke_color and the bar
     height as stroke_width."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=595, height=842)
     page.insert_text((72, 100), "keep deleted here", fontsize=12)
-    r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
+    r = {w[4]: Rect(w[:4]) for w in page.get_text("words")}["deleted"]
     ym = (r.y0 + r.y1) / 2
-    page.draw_rect(fitz.Rect(r.x0, ym - 1, r.x1, ym + 1), fill=(0, 0, 1), color=(0, 0, 1))
+    page.draw_rect(Rect(r.x0, ym - 1, r.x1, ym + 1), fill=(0, 0, 1), color=(0, 0, 1))
     rec = st.native_page_strikes(ours(page), 0)[0]
     assert rec["stroke_color"] == (0.0, 0.0, 1.0) and rec["stroke_width"] > 0
     doc.close()
@@ -835,11 +824,10 @@ def test_vector_filled_bar_reports_fill_color():
 def test_annot_pass_detects_with_forensics():
     """The explicit /StrikeOut annotation pass reports tier='annot' plus the annotation's
     author/date/color forensics."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=400, height=200)
     page.insert_text((50, 100), "keep deleted text here", fontsize=12)
-    r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
+    r = {w[4]: Rect(w[:4]) for w in page.get_text("words")}["deleted"]
     a = page.add_strikeout_annot(r)
     a.set_info(title="J. Reviewer")
     a.set_colors(stroke=(1, 0, 0))
@@ -861,11 +849,10 @@ def test_annot_pass_skips_hidden_annotation():
 
 def test_page_strikes_annot_method_and_both_union():
     """method='annot' routes to the annotation pass; 'both' unions vector+flag+annot (deduped)."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=400, height=200)
     page.insert_text((50, 100), "keep deleted text here", fontsize=12)
-    r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
+    r = {w[4]: Rect(w[:4]) for w in page.get_text("words")}["deleted"]
     page.add_strikeout_annot(r).update()
     assert [x["text"] for x in st.page_strikes(ours(page), 0, "annot")] == ["deleted"]
     assert st.page_strikes(ours(page), 0, "annot")[0]["tier"] == "annot"
@@ -880,11 +867,10 @@ def test_both_grafts_annotation_forensics_onto_covering_record():
     """A /StrikeOut annotation's appearance stream is also caught by the vector path, so under
     method='both' the vector record covers it. The union must GRAFT the annotation's author/color
     onto that record rather than drop it; otherwise the forensics are lost."""
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=400, height=200)
     page.insert_text((50, 100), "keep deleted text here", fontsize=12)
-    r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
+    r = {w[4]: Rect(w[:4]) for w in page.get_text("words")}["deleted"]
     a = page.add_strikeout_annot(r)
     a.set_info(title="Counsel")
     a.update()
@@ -916,8 +902,7 @@ def test_render_overlay_boxes_struck_pages():
 
 
 def test_render_overlay_empty_without_strikes():
-    import pymupdf as fitz
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=300, height=120)
     page.insert_text((40, 60), "nothing struck here", fontsize=12)
     assert st.render_overlay(ours(doc)) == []
@@ -949,13 +934,12 @@ def test_cli_overlay_writes_images(tmp_path):
 
 def test_cli_json_carries_forensic_evidence(tmp_path):
     """The CLI's JSON carries an annotation strike's forensics (`annot_author`)."""
-    import pymupdf as fitz
     import json
     from pdf_strikethrough import __main__ as cli
-    doc = fitz.open()
+    doc = Doc()
     page = doc.new_page(width=400, height=200)
     page.insert_text((50, 100), "keep deleted here", fontsize=12)
-    r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
+    r = {w[4]: Rect(w[:4]) for w in page.get_text("words")}["deleted"]
     a = page.add_strikeout_annot(r)
     a.set_info(title="Counsel")
     a.update()

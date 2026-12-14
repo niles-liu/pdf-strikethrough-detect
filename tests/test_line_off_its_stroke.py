@@ -12,8 +12,9 @@ Synthetic rasters: each letter is three ink stems, so the only long horizontal i
 an underline or a rule; and real text with real strikes, its lines moved off the stroke.
 """
 import numpy as np
-import pymupdf
 import pytest
+from _pdfgen import Doc
+from _synth import ours
 
 from pdf_strikethrough import detect, scanned
 from pdf_strikethrough.ocr import Word
@@ -337,7 +338,7 @@ def test_longest_run():
 
 def _text_page(font, size, frac):
     """Real text, a 0.7 pt strike through "remove this clause" at `frac` of the x-height."""
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=400, height=120)
     page.insert_text((30, 60), "keep these words and remove this clause now", fontname=font,
                      fontsize=size)
@@ -345,7 +346,7 @@ def _text_page(font, size, frac):
     struck = [w for w in words if w[4] in ("remove", "this", "clause")]
     y = 60.0 - frac * {"helv": 0.523, "tiro": 0.45}[font] * size
     page.draw_line((struck[0][0] - 1, y), (struck[-1][2] + 1, y), width=0.7)
-    gray = detect._render_gray(page, 200)
+    gray = detect._render_gray(ours(page), 200)
     h, w = gray.shape
     s = 200 / 72
     return gray, [Word(t[4], (t[0] * s / w, t[1] * s / h, t[2] * s / w, t[3] * s / h), None)

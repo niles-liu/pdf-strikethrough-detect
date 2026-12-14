@@ -1,6 +1,5 @@
 """The classify pass's pages handed to the detection pass (`detect._classify`, `_page(kept=)`), so
 a page's PDFium reads are made once, within `detect._KEEP_READS`; output unchanged."""
-import pymupdf
 import pytest
 from test_textlayer import _Pdf
 
@@ -48,7 +47,7 @@ def test_strikethroughs_in_pdf_reads_each_page_once(builds):
 
 
 def test_reads_past_the_limit_are_made_again(builds, monkeypatch):
-    held = _backend.Page(pymupdf.open(stream=_doc(1), filetype="pdf")[0])
+    held = _backend.open_source(_doc(1))[0]
     held.words()
     held.paint_log()
     builds.update(layer=0, graphics=0)
@@ -67,18 +66,18 @@ def test_output_is_the_same_kept_or_not(builds, monkeypatch):
 
 
 def test_mupdf_reads_keep_nothing(monkeypatch):
-    monkeypatch.setattr(_backend, "TEXT_LIBRARY", "mupdf")
-    monkeypatch.setattr(_backend, "GRAPHICS_LIBRARY", "mupdf")
-    page = _backend.Page(pymupdf.open(stream=_doc(1), filetype="pdf")[0])
+    for switch in ("TEXT_LIBRARY", "GRAPHICS_LIBRARY", "DOCUMENT_LIBRARY"):
+        monkeypatch.setattr(_backend, switch, "mupdf")
+    page = _backend.open_source(_doc(1))[0]
     page.words()
     page.paint_log()
     assert page.reads_held() == 0
-    sources, kept = detect._classify(pymupdf.open(stream=_doc(), filetype="pdf"), range(4), 4)
+    sources, kept = detect._classify(_backend.open_source(_doc()), range(4), 4)
     assert sources == {p: "native" for p in range(4)} and kept == {}
 
 
 def test_classify_keeps_only_what_it_is_asked_to(builds):
-    doc = pymupdf.open(stream=_doc(), filetype="pdf")
+    doc = _backend.open_source(_doc())
     sources, kept = detect._classify(doc, [0, 2], 4, keep=lambda s: s == "scanned")
     assert sources == {0: "native", 2: "native"} and kept == {}
     sources, kept = detect._classify(doc, [0, 2], 4)

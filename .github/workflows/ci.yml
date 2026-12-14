@@ -76,7 +76,8 @@ jobs:
       - name: Install the built wheel and test against it
         run: |
           python -m venv /tmp/wheeltest
-          /tmp/wheeltest/bin/python -m pip install --upgrade pip pytest
+          # pytest, and reportlab, which writes the tests' PDFs (a dev dependency, not the wheel's)
+          /tmp/wheeltest/bin/python -m pip install --upgrade pip pytest "reportlab>=5"
           /tmp/wheeltest/bin/python -m pip install "$(ls dist/*.whl)"
           # run from a scratch dir so `import pdf_strikethrough` resolves to the installed wheel,
           # not the src/ tree
@@ -168,9 +169,11 @@ jobs:
           # declared floor, and while 1.26.5 was the newest of that series it installed a version the
           # package now forbids -- and passed, because that crash needs a real PDF and CI has no
           # corpus. The other four floors are minor-level, so a ".*" wildcard is a faithful enough
-          # reading of them.
+          # reading of them. reportlab writes the tests' PDFs; installed with the floors, so it is
+          # one that takes their Pillow.
           pip install "numpy==1.24.*" "pillow==10.1.*" "scipy==1.10.*" \
-                      "onnxruntime==1.18.*" "pymupdf==1.26.6" "pypdfium2==5.15.2" "pypdf==5.0.1"
+                      "onnxruntime==1.18.*" "pymupdf==1.26.6" "pypdfium2==5.15.2" "pypdf==5.0.1" \
+                      "reportlab>=5"
           pip install --no-deps -e .
           pip install pytest
           pip list | grep -Ei "pymupdf|numpy|scipy|pillow|onnxruntime|pypdf"

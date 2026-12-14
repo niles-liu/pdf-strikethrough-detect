@@ -7,14 +7,14 @@ import subprocess
 import sys
 import zipfile
 
-import pymupdf
 import pytest
+from _pdfgen import Doc
 
 from pdf_strikethrough import __main__ as cli
 
 
 def _struck_pdf(path, word="deleted"):
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=400, height=200)
     page.insert_text((50, 100), f"keep {word} text here", fontsize=12)
     r = {w[4]: w[:4] for w in page.get_text("words")}[word]

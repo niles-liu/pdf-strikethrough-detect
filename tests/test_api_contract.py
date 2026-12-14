@@ -4,8 +4,8 @@ sharded Document AI result) now either line up or fail at the call, with a messa
 import io
 import warnings
 
-import pymupdf
 import pytest
+from _pdfgen import Doc
 
 import pdf_strikethrough as st
 from pdf_strikethrough import detect as D
@@ -14,7 +14,7 @@ from _synth import _scanned_pdf
 
 
 def _native_pdf(n=2):
-    doc = pymupdf.open()
+    doc = Doc()
     for i in range(n):
         doc.new_page(width=300, height=200).insert_text((40, 80), f"page {i} text", fontsize=12)
     return doc.tobytes()

@@ -10,9 +10,9 @@ import weakref
 import zipfile
 
 import numpy as np
-import pymupdf
 import pytest
 from PIL import Image
+from _pdfgen import Doc, Pixmap
 
 import pdf_strikethrough as st
 from pdf_strikethrough import __main__ as cli
@@ -51,9 +51,7 @@ def _layer1(monkeypatch, tiers, probs=None):
 
 
 def _blank_png():
-    pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 600, 200), False)
-    pix.set_rect(pix.irect, (255,))
-    return pix.tobytes("png")
+    return Pixmap.filled(600, 200, 255).tobytes("png")
 
 
 _W = [Word("w", (0.1, 0.4, 0.2, 0.5))]
@@ -88,11 +86,9 @@ def test_native_page_counts_its_records_by_tier_and_runs_no_model():
 
 
 def test_a_scanned_page_read_by_the_native_detector_counts_its_records():
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=400, height=200)
-    pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 80, 40), False)
-    pix.set_rect(pix.irect, (250,))
-    page.insert_image(page.rect, pixmap=pix)                        # a scan ...
+    page.insert_image(page.rect, pixmap=Pixmap.filled(80, 40, 250))  # a scan ...
     page.insert_text((50, 100), "keep deleted text", fontsize=12, render_mode=3)   # ... with OCR
     r = {w[4]: w[:4] for w in page.get_text("words")}["deleted"]
     page.draw_line((r[0], (r[1] + r[3]) / 2), (r[2], (r[1] + r[3]) / 2), width=1.0)
@@ -198,7 +194,7 @@ def test_skipped_and_unprocessed_pages():
     tel = st.detect_pdf(_scanned_pdf(2), on_missing_ocr="skip", telemetry=True)["telemetry"]
     assert [(p["page"], p.get("skipped")) for p in tel["pages"]] == [(0, True), (1, True)]
     assert tel["model"] is None and tel["final"] == 0
-    doc = pymupdf.open()
+    doc = Doc()
     for _ in range(3):
         doc.new_page()
     tel = st.detect_pdf(doc.tobytes(), pages=[2, 0], telemetry=True)["telemetry"]
