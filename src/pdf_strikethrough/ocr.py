@@ -49,7 +49,7 @@ class Word:
         if max(abs(v) for v in self.bbox) > 1.5:
             raise ValueError(
                 f"Word.bbox must be normalized page fractions in [0,1], got {self.bbox!r} "
-                "(these look like pixel coordinates — divide by the image width/height)")
+                "(these look like pixel coordinates: divide by the image width/height)")
         x0, y0, x1, y1 = self.bbox             # corners put in order: a swapped box would match nothing
         object.__setattr__(self, "bbox", (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
         if self.confidence is not None:        # a plain float, so dump_crops can json.dump it
@@ -312,7 +312,7 @@ def _require_rapidocr_3_2(version):
     nested shape this adapter reads (older installs throw opaque unpack errors or emit garbage)."""
     if _ver_tuple(version) < (3, 2):
         raise RuntimeError(
-            f"rapidocr {version} is too old for this adapter — the word-box result shape "
+            f"rapidocr {version} is too old for this adapter: the word-box result shape "
             "changed in 3.2. Upgrade: pip install 'rapidocr>=3.2'")
 
 

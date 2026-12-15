@@ -21,6 +21,7 @@ import types
 import numpy as np
 import pytest
 from PIL import Image
+from _pdfgen import Doc, GRAY, Point, Rect
 
 from pdf_strikethrough import calibration, cnn, detect
 
@@ -386,15 +387,14 @@ def test_an_interrupted_export_never_pairs_the_old_meta_with_the_new_graph(tmp_p
 def _word(i, struck):
     """A printed word rendered in grey at 150 dpi, with a strike through it when `struck`: the
     packaged StrikeNet scores such crops near 1 and the clean ones near 0."""
-    import pymupdf
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=120, height=40)
     page.insert_text((8, 27), f"word{i:03d}", fontsize=16)
-    r = pymupdf.Rect(page.get_text("words")[0][:4])
+    r = Rect(page.get_text("words")[0][:4])
     if struck:
         y = (r.y0 + r.y1) / 2 + 1
-        page.draw_line(pymupdf.Point(r.x0, y), pymupdf.Point(r.x1, y), width=1.5)
-    pix = page.get_pixmap(dpi=150, colorspace=pymupdf.csGRAY, clip=r + (-3, -3, 3, 3))
+        page.draw_line(Point(r.x0, y), Point(r.x1, y), width=1.5)
+    pix = page.get_pixmap(dpi=150, colorspace=GRAY, clip=(r.x0 - 3, r.y0 - 3, r.x1 + 3, r.y1 + 3))
     doc.close()
     return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
 

@@ -53,7 +53,7 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,markdown]"
+          pip install -e ".[dev]"
       - name: Test
         run: pytest tests/ -q
 
@@ -76,7 +76,8 @@ jobs:
       - name: Install the built wheel and test against it
         run: |
           python -m venv /tmp/wheeltest
-          /tmp/wheeltest/bin/python -m pip install --upgrade pip pytest
+          # pytest, and reportlab, which writes the tests' PDFs (a dev dependency, not the wheel's)
+          /tmp/wheeltest/bin/python -m pip install --upgrade pip pytest "reportlab>=5"
           /tmp/wheeltest/bin/python -m pip install "$(ls dist/*.whl)"
           # run from a scratch dir so `import pdf_strikethrough` resolves to the installed wheel,
           # not the src/ tree
@@ -88,7 +89,7 @@ jobs:
           path: dist/
 
   extras:
-    # The optional-dependency backends (rapidocr / tesseract / torch / markdown) have zero test
+    # The optional-dependency backends (rapidocr / tesseract) have zero test
     # coverage and that adapter surface has broken before; smoke-test that each imports and the
     # adapter factory it feeds is reachable.
     runs-on: ubuntu-latest
@@ -102,19 +103,25 @@ jobs:
       - name: Install with all extras
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,markdown,rapidocr,tesseract,torch]"
+          pip install -e ".[dev,rapidocr,tesseract]"
       - name: Import smoke test
         run: |
           python - <<'PY'
-          import rapidocr, pytesseract, torch, pymupdf4llm  # extras import at all
+          import rapidocr, pytesseract  # extras import at all
           import pdf_strikethrough as st
           # the adapter factories the extras feed are importable (constructing them can download
           # OCR models / needs the tesseract binary, so we only check reachability here)
           from pdf_strikethrough.ocr import rapidocr_backend, tesseract_backend
           assert callable(rapidocr_backend) and callable(tesseract_backend)
-          st.clean_markdown  # the [markdown] entry point
           print("extras import smoke OK")
           PY
+      - name: Install CJK fonts for the real-engine test's page
+        # its Chinese and Japanese lines are in fonts the PDF does not embed, which PDFium draws
+        # with the system's CJK fonts; these two are ones it looks for by name
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            fonts-wqy-microhei fonts-ipafont-gothic
       - name: RapidOCR adapter tests against the real engine
         # the test jobs don't install rapidocr, so its real-engine test only runs here; the
         # rapidocr wheel ships its default models, so nothing downloads
@@ -122,8 +129,8 @@ jobs:
 
   deps-latest:
     # Early warning against upstream churn: install the newest deps INCLUDING pre-releases and run
-    # the suite. PyMuPDF is the one that bit before (the fitz -> pymupdf rename), so bump it --pre
-    # explicitly. Scheduled/manual only: a green PR shouldn't wait on unreleased upstream builds;
+    # the suite. The PDF libraries (pypdfium2, pypdf) are bumped --pre explicitly. Scheduled/manual
+    # only: a green PR shouldn't wait on unreleased upstream builds;
     # a red run here is a heads-up, not a merge blocker.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -137,9 +144,9 @@ jobs:
       - name: Install with newest + pre-release deps
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,markdown]"
-          pip install --upgrade --pre pymupdf pymupdf4llm numpy scipy pillow onnxruntime
-          pip list | grep -Ei "pymupdf|numpy|scipy|pillow|onnxruntime"
+          pip install -e ".[dev]"
+          pip install --upgrade --pre pypdfium2 pypdf numpy scipy pillow onnxruntime
+          pip list | grep -Ei "numpy|scipy|pillow|onnxruntime|pypdf"
       - name: Test
         run: pytest tests/ -q
 
@@ -161,24 +168,27 @@ jobs:
           # here reads pyproject, and --no-deps below means pip never checks them against it.
           # tests/test_dependency_floors.py fails when the two disagree.
           #
-          # pymupdf is pinned EXACTLY because it is the one floor that is patch-level (1.26.3-1.26.5
-          # segfault in the flag detector). A "1.26.*" wildcard resolves to the NEWEST 1.26.x, which is
-          # the opposite of what this job exists to test: it never exercised the declared floor, and
-          # while 1.26.5 was the newest of that series it installed a version the package now forbids
-          # -- and passed, because that crash needs a real PDF and CI has no corpus. The other four
-          # floors are minor-level, so a ".*" wildcard is a faithful enough reading of them.
+          # pypdfium2 and pypdf are pinned EXACTLY because their floors are patch-level (pypdfium2:
+          # 5.15.2 bundles the PDFium build the package's rules were measured on; pypdf: 5.0.0
+          # refuses the incremental update the optional-content copy is). A "5.15.*" wildcard
+          # resolves to the NEWEST 5.15.x, which is the opposite of what this job exists to test.
+          # The other four floors are minor-level, so a ".*" wildcard is a faithful enough
+          # reading of them. reportlab writes the tests' PDFs; installed with the floors, so it is
+          # one that takes their Pillow.
           pip install "numpy==1.24.*" "pillow==10.1.*" "scipy==1.10.*" \
-                      "onnxruntime==1.18.*" "pymupdf==1.26.6"
+                      "onnxruntime==1.18.*" "pypdfium2==5.15.2" "pypdf==5.0.1" "reportlab>=5"
           pip install --no-deps -e .
           pip install pytest
-          pip list | grep -Ei "pymupdf|numpy|scipy|pillow|onnxruntime"
+          pip list | grep -Ei "numpy|scipy|pillow|onnxruntime|pypdf"
       - name: Test
         run: pytest tests/ -q
 
   torch-fallback:
     # The CNN's torch (.pt) fallback path in cnn._load_model is never exercised by the shipped
     # ONNX-only package, so CI never touched it. Install torch, REMOVE onnxruntime, and load a
-    # freshly-saved .pt checkpoint through the fallback to prove it still works.
+    # freshly-saved .pt checkpoint through the fallback to prove it still works. torch comes from
+    # its CPU index (the package has no torch extra: on Linux PyPI's torch pulls in NVIDIA's CUDA
+    # libraries).
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -190,7 +200,8 @@ jobs:
       - name: Install torch, remove onnxruntime
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[torch]"
+          pip install -e .
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip uninstall -y onnxruntime onnxruntime-gpu || true
       - name: Load the model through the torch fallback (no onnxruntime present)
         run: |

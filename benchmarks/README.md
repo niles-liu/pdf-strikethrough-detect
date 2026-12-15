@@ -11,19 +11,25 @@ reproducible. The cached Azure DI results that `scanned_recovery.py` reads are h
 [`niles-liu/strikethrough-benchmark`](https://huggingface.co/datasets/niles-liu/strikethrough-benchmark)
 dataset and fetched and verified the same way, so that benchmark needs no Azure account.
 
+**Corpus terms.** The corpus files are third-party documents, not part of this repository or the
+package and not under its MIT license. The federal ones (the Copyright Office, FDIC, CEQ and EPA
+redlines) are works of the US government and in the public domain (17 U.S.C. 105); the two
+California documents and the City of Gretna's keep their publishers' terms.
+
 ## Scripts
 
 | Script | Reproduces | Needs |
 |---|---|---|
 | [`fetch_corpus.py`](fetch_corpus.py) | *(setup)* downloads every file the manifest lists into `corpus/` and verifies its sha256 | network access |
-| [`confirmation_rate.py`](confirmation_rate.py) | "99.8% of vector detections confirmed by the flag signal (99.6 to 100% per doc)" (README + `native.py`) | just the PDFs |
-| [`scanned_recovery.py`](scanned_recovery.py) | the "Choosing an OCR backend" recovery table: RapidOCR, and Azure DI under its default calibration and `confidence_free()` | the PDFs + the cached DI results + `[rapidocr]` |
+| [`scanned_recovery.py`](scanned_recovery.py) | the README's "OCR backends" recovery table: RapidOCR, and Azure DI under its default calibration and `confidence_free()` | the PDFs + the cached DI results + `[rapidocr]` |
 | [`prep_scanned_di.py`](prep_scanned_di.py) | *(one-time asset generator for the above)* rasterizes struck pages, runs Azure DI once, caches the result | an Azure DI key in the repo `.env` |
 | [`confidence_veto.py`](confidence_veto.py) | the ruled-forms precision numbers (issues #4, #7): `--ab` scores the printed-rule veto, `--switches` scores all four combinations of the two provisional switches | a **private** ruled-form corpus + per-doc `di-result.json` + a `ground-truth.json` label set |
 
-`confirmation_rate.py` needs only the PDFs and no cloud access; start there. `scanned_recovery.py`
-is the reproducible scanned-path benchmark on this (born-digital) corpus: it rasterizes the redline
-pages into image-only "scans" and scores recovery against the native detector's known strikes.
+`scanned_recovery.py` is the reproducible scanned-path benchmark on this (born-digital) corpus: it
+rasterizes the redline pages into image-only "scans" and scores recovery against the native
+detector's known strikes. The README's dated flag-confirmation figure came from
+`confirmation_rate.py`, which needs MuPDF's strikeout flag that 0.15.0 no longer reads; it is kept
+[at v0.14.2](https://github.com/niles-liu/pdf-strikethrough-detect/blob/v0.14.2/benchmarks/confirmation_rate.py).
 
 `confidence_veto.py` is the odd one out: it scores **precision on degraded ruled forms**, and the
 corpus it needs is private (real ruled-form paperwork), so it is not reproducible from this
@@ -81,7 +87,6 @@ Compute a file's hash with `python -c "import hashlib,sys;print(hashlib.sha256(o
 pip install -e ".[dev,rapidocr]"             # from the repo root
 python benchmarks/fetch_corpus.py            # the PDFs + cached DI results, sha256-verified
 cd benchmarks
-python confirmation_rate.py
 python scanned_recovery.py
 ```
 

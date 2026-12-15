@@ -15,9 +15,9 @@ import pathlib
 import re
 
 import numpy as np
-import pymupdf
 import pytest
 from PIL import Image
+from _pdfgen import Doc, GRAY, Point, Rect
 
 import pdf_strikethrough as st
 from pdf_strikethrough import active, cnn
@@ -91,15 +91,15 @@ def _noisy_long_words_png(sigma=6, seed=0):
     """PNG bytes of long struck words on noisy paper, and their Word boxes. The first word is
     wider than CROP_W once scaled, so its crop has no white side padding, and std_crop's resize
     smooths the noise to a light ground below 255: std_crop run again on its PNG changes it."""
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=560, height=120)
     page.insert_text((20, 60), "acknowledgements responsibilities", fontsize=17)
     found = page.get_text("words")
     for w in found:
-        r = pymupdf.Rect(w[:4])
+        r = Rect(w[:4])
         y = (r.y0 + r.y1) / 2 + 0.5
-        page.draw_line(pymupdf.Point(r.x0, y), pymupdf.Point(r.x1, y), width=1.6)
-    pix = page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+        page.draw_line(Point(r.x0, y), Point(r.x1, y), width=1.6)
+    pix = page.get_pixmap(dpi=200, colorspace=GRAY)
     W, H = page.rect.width, page.rect.height
     words = [Word(w[4], (w[0] / W, w[1] / H, w[2] / W, w[3] / H)) for w in found]
     doc.close()

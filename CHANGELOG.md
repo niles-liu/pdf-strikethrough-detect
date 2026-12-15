@@ -6,12 +6,110 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-15
+
+Minor, not patch: it drops PyMuPDF (GNU AGPL v3.0 or a commercial license), with the public API
+and the `markdown` extra built on it, and the `torch` extra; it adds `Document` and `Page`. PDFs
+are read and rendered with PDFium and pypdf. No direct dependency, required or optional, is under
+the GNU GPL or AGPL; the libraries bundled in their wheels carry their own licenses. Results keep
+`schema_version` 1; how output differs is under **Known differences from 0.14.2**.
+
+The API breaks. To move from 0.14:
+- Pass a path, bytes or a binary file instead of a PyMuPDF document: `st.detect_pdf(doc.tobytes())`.
+  For the page functions, open the PDF with `st.open_pdf()` and pass its pages:
+  `with st.open_pdf(path) as doc: st.classify_page_source(doc[0])`.
+- Replace `method="flag"` with `"vector"` or `"both"`.
+- Replace `clean_markdown()` with `st.detect_pdf(source)["clean_text"]`, or `["markdown"]` for the
+  text with deletions marked `~~struck~~`.
+- Catch `InvalidPdfError` (or `ValueError`) where `except RuntimeError` caught it.
+- To load a `.pt` model, install torch yourself, from PyTorch's CPU index:
+  `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+- If your own code imports PyMuPDF, install it yourself: the package no longer depends on it.
+
+### Added
+- `Document` and `Page`: what `open_pdf()` returns, and its pages. A `Document` has `page_count`,
+  `len()`, indexing, iteration and `close()`, and closes at the end of a `with` statement; a `Page`
+  has `number` and `rect`.
+
 ### Changed
-- README: the License section says that PyMuPDF, a required dependency, is licensed under the GNU
-  AGPL v3.0 or commercially by Artifex, as is pymupdf4llm for the `markdown` extra.
-- The `markdown` extra on Python 3.10 no longer accepts pymupdf4llm 1.27.x or 1.28.0: each pins a
-  pymupdf_layout release licensed Polyform Noncommercial, not AGPL. Fresh installs already took
-  1.28.2, which is unaffected.
+- `open_pdf()` returns a `Document`, not a PyMuPDF document. `detect_pdf`, `strikethroughs_in_pdf`,
+  `render_overlay`, `save_overlays` and `dump_crops` take a path, bytes, a binary file or a
+  `Document`; `classify_page_source`, `render_page_gray`, `page_strikes`, `native_page_strikes` and
+  `native_annot_strikes` take a `Page`; `native_doc_strikes` takes a `Document`. A PyMuPDF
+  document or page raises `TypeError`, saying what to pass instead.
+- `method="both"` is the vector records plus the `/StrikeOut` annotations; it no longer adds the
+  words only MuPDF's strikeout flag marked.
+- `InvalidPdfError` is a `ValueError` only, no longer a `pymupdf.FileDataError` (a `RuntimeError`).
+- Results keep `schema_version` 1: no record key changed, and no record has tier `"flag"` now.
+- PDFs are read and rendered with PDFium (through pypdfium2) and pypdf instead of PyMuPDF,
+  following rules measured on PyMuPDF's output.
+- New required dependency: pypdfium2 5.15.2 or later, which reads and renders the pages. pypdfium2
+  is licensed Apache 2.0 or BSD 3-Clause; the PDFium it bundles is BSD 3-Clause with Apache 2.0
+  parts, and the libraries built into PDFium carry their own licenses, listed in pypdfium2's
+  wheels.
+- New required dependency: pypdf 5.0.1 or later (BSD 3-Clause), which walks the page trees, reads
+  the annotations and leaves out the optional content (layers) a document hides when it opens.
+- Importing the package sets PDFium's font lookup for the whole process: a font a PDF does not
+  embed is drawn with PDFium's built-in fonts on every system, not the system's own (Arial for
+  Helvetica on Windows, for one), so a render does not depend on the fonts installed. A Chinese,
+  Japanese or Korean font is still drawn with the system's. The built-in fonts cover Latin text
+  only: text in another script in such a font, Cyrillic or Greek for example, can be missing from
+  a render. Other code in the process that draws PDFs with pypdfium2 gets the same fonts.
+- The `dev` extra adds reportlab, which writes the tests' PDFs.
+
+### Removed
+- The PyMuPDF dependency: installing the package no longer installs PyMuPDF, and nothing in it
+  imports PyMuPDF. An installed PyMuPDF is left in place.
+- `method="flag"` (in `strikethroughs_in_pdf`, `detect_pdf`, `page_strikes`, `native_doc_strikes`
+  and the CLI's `--method`) and `native_flag_strikes`; the method raises `ValueError` (in the CLI, a
+  usage error) and the function `AttributeError`, each naming what to use. The
+  README's 99.8% flag-confirmation figure stays as a result measured with 0.14.2, and
+  `benchmarks/confirmation_rate.py`, which needs the flag, is removed (it is kept at the v0.14.2
+  tag).
+- `clean_markdown()`, `native_markdown()` and `strip_struck_markdown()`, with the `markdown` extra
+  (pymupdf4llm). Each name raises an `AttributeError` that names its replacement.
+- The `words=` argument of `classify_page_source`, `page_strikes`, `native_page_strikes` and
+  `native_annot_strikes`. It let a caller holding a PyMuPDF page read its words once; a `Page`
+  keeps what it has read.
+- The `torch` extra: on Linux it installed NVIDIA's CUDA libraries. The model still loads from a
+  `.pt` checkpoint when torch is installed.
+
+### Known differences from 0.14.2
+On the benchmark corpus (10 public redline PDFs), 57 `vector` records (0.10% of 0.14.2's 55,669)
+differ in text or presence: 26 words ending in a soft hyphen, 30 records on formula pages whose
+fonts map glyphs to the wrong characters (20 of them found only by 0.15.0), and one other. The rest
+are identical or differ only in rounding (boxes by under 0.0001 of the page, `coverage` by 0.001)
+and in `stroke_color` (below), except 34 boxes moved on those formula pages. On the README's 472
+printed pages with DI words the default finds 2 struck words fewer (88.9% either way), and the
+README's recovery and Azure DI figures are re-measured with this release.
+- Text: a soft hyphen (U+00AD) ending a word reads `-`. A glyph a font's character map sends to
+  U+FFFD reads U+FFFD, and DEL and C1 control characters are kept, where 0.14.2 read the
+  encoding's letter. U+200D (zero width joiner) is kept, where 0.14.2 dropped it. Latin ligatures
+  (U+FB00 to U+FB06), Hebrew and Arabic presentation forms and a few Arabic letters (U+0675 to
+  U+0678, U+06C0, U+06C2, U+06D3) are decomposed. A glyph 0.14.2 read as U+FFFF reads U+001F
+  and is not listed in `garbled_words`. On formula pages whose fonts map glyphs to the wrong
+  characters, words split differently and their boxes can move.
+- `stroke_color` is read at 8 bits a channel: within 1/255 of 0.14.2's for most strikes and within
+  0.02 for most others; one color in the corpus differs by up to 0.033.
+- Rendering: the gray render can be one level off 0.14.2's on colored pixels, edges are
+  anti-aliased differently, and an image drawn scaled is resampled with other filters. An image
+  drawn on the page itself at its own resolution (one image pixel to one output pixel) is copied
+  pixel for pixel, as in 0.14.2.
+- Damaged files: a cut-short file is read, with the repaired warning, where 0.14.2 could refuse
+  it. Objects that are not where the file's index says are found at open and the file is read
+  repaired, with that warning, where 0.14.2 repaired it while reading the pages and raised
+  `InvalidPdfError` if the page count changed. A page tree whose `/Count` is too low is read in
+  full, with no warning, where 0.14.2 read the pages the counts led to and warned. The whole page
+  tree is checked at open, so a broken branch raises `InvalidPdfError` whichever pages are asked
+  for, and a `/Count` larger than the file's objects gives the warning for a short tree rather
+  than an error. On a repaired file, a `/Count` far above the pages it holds can lose its warning;
+  the repaired warning stands.
+- Layers (optional content) follow the PDF specification: what a document hides when it opens is
+  left out. 0.14.2 also reported a `/StrikeOut` annotation on a hidden layer (`annot`, `both`), and
+  could read hidden words and strikes, or miss shown ones, where a layer membership rule uses
+  `/AllOn`, `/AnyOff` or `/VE`, or a layer's `/Intent` does not match the document's.
+- The CLI no longer reads HTML, EPUB, XPS, SVG, plain-text, GIF or other files that 0.14.2 read
+  through MuPDF without documenting it: it refuses them, pointing an image to `detect_image_file`.
 
 ## [0.14.2] - 2026-11-07
 

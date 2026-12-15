@@ -6,7 +6,8 @@ does too. Not a ``conftest.py``: ``benchmarks/frontier/tests`` has its own, and 
 collects both folders imports only one module of that name.
 """
 import numpy as np
-import pymupdf
+from _pdfgen import Doc, Pixmap, Point, Rect
+from _pdfgen import open_pdf as _open_pdf
 
 from pdf_strikethrough import cnn
 from pdf_strikethrough.ocr import Word
@@ -30,17 +31,17 @@ def _saturated_cnn(monkeypatch):
     monkeypatch.setattr(cnn, "score_crops", lambda crops, **kw: np.ones(len(crops)))
 
 
-# ----------------------------------------------------------------- PDFs and images, drawn in MuPDF
+# ----------------------------------------------------------------- PDFs and images (_pdfgen)
 
 def _synthetic_native_pdf():
     """Born-digital PDF: one line with a vector strike through the consecutive 'deleted text'."""
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=595, height=842)
     page.insert_text((72, 100), "keep this deleted text here", fontsize=12)
-    words = {w[4]: pymupdf.Rect(w[:4]) for w in page.get_text("words")}
+    words = {w[4]: Rect(w[:4]) for w in page.get_text("words")}
     r1, r2 = words["deleted"], words["text"]
     ymid = (r1.y0 + r1.y1) / 2
-    page.draw_line(pymupdf.Point(r1.x0 - 1, ymid), pymupdf.Point(r2.x1 + 1, ymid), width=1.0)
+    page.draw_line(Point(r1.x0 - 1, ymid), Point(r2.x1 + 1, ymid), width=1.0)
     return doc
 
 
@@ -54,24 +55,22 @@ def _mixed_native_scanned_pdf():
 
 def _scanned_pdf(n=2):
     """`n` image-only pages of near-white pixels: scanned pages with nothing on them."""
-    doc = pymupdf.open()
+    doc = Doc()
     for _ in range(n):
         page = doc.new_page(width=300, height=200)
-        pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 60, 40), False)
-        pix.set_rect(pix.irect, (250,))
-        page.insert_image(page.rect, pixmap=pix)
+        page.insert_image(page.rect, pixmap=Pixmap.filled(60, 40, 250))
     return doc.tobytes()
 
 
 def _redline_image_png(dpi=200):
     """PNG bytes of a rendered page with a vector strike through 'struck', + its Word boxes."""
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=300, height=120)
     page.insert_text((20, 60), "keep struck", fontsize=20)
-    b = {w[4]: pymupdf.Rect(w[:4]) for w in page.get_text("words")}
+    b = {w[4]: Rect(w[:4]) for w in page.get_text("words")}
     r = b["struck"]
     ymid = (r.y0 + r.y1) / 2
-    page.draw_line(pymupdf.Point(r.x0, ymid), pymupdf.Point(r.x1, ymid), width=1.5)
+    page.draw_line(Point(r.x0, ymid), Point(r.x1, ymid), width=1.5)
     png = page.get_pixmap(dpi=dpi).tobytes("png")
     W, H = page.rect.width, page.rect.height
     words = [Word(w[4], (w[0] / W, w[1] / H, w[2] / W, w[3] / H)) for w in page.get_text("words")]
@@ -80,8 +79,16 @@ def _redline_image_png(dpi=200):
 
 
 def _reopen(doc):
-    """`doc` saved and opened again, as a reader of the file would see it."""
-    return pymupdf.open("pdf", doc.tobytes())
+    """`doc` written and opened again by the package, as a reader of the file would see it."""
+    import pdf_strikethrough as st
+    return st.open_pdf(doc.tobytes())
+
+
+def ours(obj):
+    """A document or page a test built (:mod:`_pdfgen`) as the package's own: the document is
+    written and opened with ``open_pdf`` (a page comes back as the same page of it). Anything else
+    (bytes, a path, the package's own) is returned as it is."""
+    return _open_pdf(obj)
 
 
 # ----------------------------------------------------------------- results

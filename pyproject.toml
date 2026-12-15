@@ -33,37 +33,24 @@ dependencies = [
     # tag, so detect_image_file() rotated it a second time.
     "pillow>=10.1",
     "scipy>=1.10",
-    # >=1.18 reads ONNX IR version 10, which the layout models PyMuPDF 2.0 loads on import need;
-    # under 2.0, an older onnxruntime fails `import pymupdf` outright.
+    # runs the strike-verdict model (strike_verdict_cnn.onnx). The floor dates from PyMuPDF 2.0,
+    # whose layout models needed ONNX IR version 10; it stays at the version CI tests.
     "onnxruntime>=1.18",
-    # >=1.26 for TEXT_COLLECT_STYLES + FZ_STEXT_STRIKEOUT (the flag detector). The floor is 1.26.6
-    # because 1.26.3/1.26.4/1.26.5 SEGFAULT in it: get_text("dict") with TEXT_COLLECT_VECTORS
-    # raises a native access violation in JM_make_textpage_dict on ordinary real-world PDFs (page 0
-    # of every document in the public benchmark corpus). It is a process crash, so method='flag'
-    # and method='both' take the host down with nothing to catch. Measured, not guessed: 1.26.5
-    # crashes, 1.26.6 does not. 1.26.3 was also numerically different on the scanned path where it
-    # did not crash, so the quoted false-positive figures are reproduced on 1.28.2. Runtime guard
-    # for environments that already resolved a bad version: native.FLAG_MIN_PYMUPDF.
-    "pymupdf>=1.26.6",
+    # reads and renders the pages (_textlayer.py, _graphics.py, _document.py): 5.15.2 bundles the
+    # PDFium build (159.0.8149) their rules were measured on.
+    "pypdfium2>=5.15.2",
+    # optional content (_optional_content.py): the copy is an incremental update of the document
+    # pypdf read, which 5.0.0 refuses (PdfWriter(reader, incremental=True)); 5.0.1 is the first
+    # that writes it.
+    "pypdf>=5.0.1",
 ]
 
 [project.optional-dependencies]
-# clean_markdown(). PyMuPDF 2.0 ships the pymupdf4llm module itself, and pymupdf4llm 2.0 is an
-# empty placeholder: beside a PyMuPDF below 2.0 it installs no module at all. 2.0 needs Python
-# 3.11, so 3.10 takes a real pymupdf4llm (<2; >=0.0.22 introduced ~~ strike spans, >=0.0.27
-# matches the pymupdf>=1.26 base floor) and 3.11+ takes PyMuPDF 2.0.
-# On 3.11+ the placeholder is named too, so the extra keeps installing a pymupdf4llm distribution
-# if a later PyMuPDF stops depending on it.
-# pymupdf4llm 1.27.2.1 to 1.27.2.3 and 1.28.0 pin pymupdf_layout releases licensed Polyform
-# Noncommercial (not AGPL), so they are excluded; 1.28.2's layout is AGPL or commercial again.
-markdown = ["pymupdf4llm>=0.0.27,<2,!=1.27.*,!=1.28.0; python_version < '3.11'",
-            "pymupdf>=2.0; python_version >= '3.11'",
-            "pymupdf4llm>=2.0; python_version >= '3.11'"]
 rapidocr = ["rapidocr>=3.2", "onnxruntime>=1.18"]   # free, pip-only scanned-word OCR backend
                                                     # (>=3.2: nested word_results shape)
 tesseract = ["pytesseract>=0.3.10"]    # needs the tesseract system binary too
-torch = ["torch>=2.0"]                 # optional .pt fallback for the CNN
-dev = ["pytest>=7.0", "ruff==0.17.5"]   # tests + the linter CONTRIBUTING/CI run (pinned == CI)
+dev = ["pytest>=7.0", "ruff==0.17.5",   # tests + the linter CONTRIBUTING/CI run (pinned == CI)
+       "reportlab>=5"]                  # writes the tests' PDFs (tests/_pdfgen.py)
 
 [project.scripts]
 pdf-strikethrough = "pdf_strikethrough.__main__:main"
@@ -85,7 +72,7 @@ cache-keys = [{ file = "pyproject.toml" }, { file = "src/pdf_strikethrough/__ini
 [tool.pytest.ini_options]
 # The package's tests; benchmarks/frontier/tests run in that folder's own environment (its README).
 testpaths = ["tests"]
-pythonpath = ["tests"]   # the tests import their shared helpers from tests/_synth.py
+pythonpath = ["tests"]   # the tests import their shared helpers (tests/_synth.py, _pdfgen.py)
 
 [tool.ruff]
 line-length = 100        # the codebase targets ~99 cols

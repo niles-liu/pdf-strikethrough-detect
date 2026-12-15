@@ -3,13 +3,14 @@
 ## Scope
 
 `pdf-strikethrough-detect` parses **untrusted PDFs and images**. PDF and image parsing is done by
-third-party libraries (PyMuPDF, Pillow, ONNX Runtime, and, for scanned pages, an OCR backend you
-choose). Most parser-level vulnerabilities therefore live in those dependencies; keep them current.
+third-party libraries (PDFium through pypdfium2, pypdf, Pillow, ONNX Runtime, and, for scanned
+pages, an OCR backend you choose). Most parser-level vulnerabilities therefore live in those
+dependencies; keep them current.
 
 This package makes **no network calls** except `cnn.ensure_model` (below), which fetches only a URL
 you pass, and executes no code from the documents it reads. It does not accept or store
-credentials. Password-protected PDFs are rejected with `EncryptedPdfError` rather than being
-decrypted.
+credentials. A PDF that needs a password to open is rejected with `EncryptedPdfError`; one
+locked only against editing is read.
 
 A few defensive choices worth knowing:
 

@@ -7,9 +7,9 @@ runs of ``GLYPH_INK_RULE_LEN_IN`` or more, found by ``lines.rule_mask``, so rule
 like unruled text. Synthetic rasters.
 """
 import numpy as np
-import pymupdf
 import pytest
 from scipy import ndimage
+from _pdfgen import Doc, GRAY
 
 from pdf_strikethrough import scanned
 from pdf_strikethrough.lines import ink_mask, line_kernel, rule_mask
@@ -111,11 +111,11 @@ def test_strike_through_text_above_a_table_rule_is_kept():
 def _lone_digit(digit, frac, ruled):
     """A short strike at `frac` of the box height through one Helvetica 12 pt digit, with or
     without a cell rule under it inside the word box."""
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=300, height=100)
     page.insert_text((100, 55), digit, fontname="helv", fontsize=12)
     (x0, y0, x1, y1, text, *_), = page.get_text("words")
-    pix = page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+    pix = page.get_pixmap(dpi=200, colorspace=GRAY)
     gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width).copy()
     H, W = gray.shape
     s = 200 / 72

@@ -301,7 +301,7 @@ def _cmd_detect_single(args, path):
         dc_source = sys.stdin.buffer.read() if path == "-" else path
         doc = None
         try:
-            if not is_image:                 # any document MuPDF opens, as the CLI always read
+            if not is_image:                 # a PDF, opened as detect_pdf opens one
                 dc_source = doc = _open_document(dc_source)
             summary = active.dump_crops(
                 dc_source, args.dump_crops, ocr=ocr, scan_config=scan_config, dpi=args.dpi,
@@ -342,20 +342,15 @@ def _cmd_detect_single(args, path):
         return _emit_result(args, res, overlay_source=None)   # overlay needs a PDF page renderer
 
     pdf_source = sys.stdin.buffer.read() if path == "-" else path
-    # Open (and gate encryption) as its own step so its error handling doesn't swallow mid-run
-    # RuntimeErrors from onnxruntime / PyMuPDF and mislabel them "cannot open FILE". Any document
-    # MuPDF opens, as the CLI always read; detect_pdf loads only the pages it reads (--pages).
-    doc = None
+    # Open as its own step so its error handling doesn't swallow mid-run RuntimeErrors from
+    # onnxruntime and mislabel them "cannot open FILE"; detect_pdf reads only the pages it is
+    # asked for (--pages).
     try:
         doc = _open_document(pdf_source)
-        st.detect._open_doc(doc, walk=False)  # the encryption gate and the page count
     except st.EncryptedPdfError as e:
-        doc.close()
         print(f"error: {e}", file=sys.stderr)
         return 2
-    except RuntimeError as e:                # pymupdf file errors (corrupt/truncated/broken tree)
-        if doc is not None:
-            doc.close()
+    except (RuntimeError, st.InvalidPdfError) as e:   # corrupt/truncated/broken tree
         print(f"error: cannot open {path}: {e}", file=sys.stderr)
         return 1
     if page_subset is not None and page_subset[-1] >= doc.page_count:
@@ -386,9 +381,6 @@ def _cmd_detect_single(args, path):
     except st.OcrRequiredError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    except st.InvalidPdfError as e:          # a page it reads is in a broken page tree
-        print(f"error: cannot open {path}: {e}", file=sys.stderr)
-        return 1
     except ValueError as e:                  # a cloud result that does not fit this document
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -480,7 +472,7 @@ def _emit_result(args, res, overlay_source):
                 try:
                     written = _ov.save_overlays(doc, args.overlay, result=res,
                                                 dpi=args.overlay_dpi)
-                except st.InvalidPdfError as e:   # rendering repaired the damaged file
+                except st.InvalidPdfError as e:   # not raised for an open document; a guard
                     print(f"error: cannot render the overlay: {e}", file=sys.stderr)
                     return 1
                 finally:
@@ -670,9 +662,9 @@ def _cmd_detect_batch(args, inputs):
                 from concurrent.futures import ProcessPoolExecutor
                 from concurrent.futures.process import BrokenProcessPool
                 from multiprocessing import get_context
-                # spawned, as macOS and Windows already do: importing PyMuPDF 2.0 starts native
-                # threads (ONNX Runtime's among them), and a worker forked while they run can hang
-                # on a lock one of them held (Linux forks by default before Python 3.14)
+                # spawned, as macOS and Windows already do: a worker forked while native threads
+                # run (ONNX Runtime's) can hang on a lock one of them held (Linux forks by
+                # default before Python 3.14)
                 spawn = get_context("spawn")
                 pending = list(inputs)
                 while pending:
@@ -739,6 +731,15 @@ def _cmd_detect_batch(args, inputs):
     return 1 if errors else 0
 
 
+class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
+    """Shows an option's default, except None (an option with nothing to show)."""
+
+    def _get_help_string(self, action):
+        if action.default is None:
+            return action.help
+        return super()._get_help_string(action)
+
+
 def main(argv=None):
     # Console output can carry non-cp1252 chars (struck ﬁ, é, → ...). Never let a
     # print(...!r) crash on a narrow console encoding; replace unencodable chars instead.
@@ -749,12 +750,12 @@ def main(argv=None):
             pass                             # non-reconfigurable stream (e.g. captured in tests)
     p = argparse.ArgumentParser(prog="pdf-strikethrough",
                                 description="Detect struck-through text in PDFs.",
-                                formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+                                formatter_class=_HelpFormatter)
     p.add_argument("--version", action="version",
                    version=f"%(prog)s {__import__('pdf_strikethrough').__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("detect", help="detect strikethroughs in a PDF",
-                       formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+                       formatter_class=_HelpFormatter,
                        epilog="exit codes: 0 ok, 1 usage/file error (batch: >=1 file errored), "
                               "2 encrypted / OCR required, 3 --fail-if-found matched, "
                               "130 interrupted")
@@ -783,9 +784,9 @@ def main(argv=None):
                         "metadata for image files, else 200)")
     d.add_argument("--pages", metavar="SPEC",
                    help="process only these 1-based pages, e.g. '1-5,12' (default: all)")
-    d.add_argument("--method", default="vector", choices=["vector", "flag", "annot", "both"],
-                   help="native-page detector: vector geometry, MuPDF strikeout flag, explicit "
-                        "/StrikeOut annotations, or the union of all three")
+    d.add_argument("--method", default="vector", choices=["vector", "annot", "both"],
+                   help="native-page detector: vector geometry, explicit /StrikeOut annotations, "
+                        "or the two together ('flag' was removed in 0.15.0)")
     d.add_argument("--on-garbled", dest="on_garbled", default="keep", choices=["keep", "drop"],
                    help="words whose text a broken character map garbled (listed in --json's "
                         "garbled_words): keep them as extracted, or drop them from the markdown, "

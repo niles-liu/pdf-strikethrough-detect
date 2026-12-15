@@ -9,8 +9,8 @@ import types
 from types import SimpleNamespace
 
 import numpy as np
-import pymupdf
 import pytest
+from _pdfgen import Doc, GRAY
 
 import pdf_strikethrough as st
 from pdf_strikethrough.ocr import rapidocr_backend
@@ -137,14 +137,14 @@ def test_a_word_box_off_the_page_is_clamped_to_it():
 def _struck_line():
     """A 200-dpi PNG of 'keep struck' with 'struck' struck through, and an engine reading it plus a
     third word whose box runs from x 0.778 to 1.569, past the 1.5 that Word refuses."""
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=300, height=120)
     page.insert_text((20, 60), "keep struck", fontsize=20)
     W, H = page.rect.width, page.rect.height
     words = [(w[4], (w[0] / W, w[1] / H, w[2] / W, w[3] / H)) for w in page.get_text("words")]
     _, (x0, y0, x1, y1) = words[1]
     page.draw_line((x0 * W, (y0 + y1) / 2 * H), (x1 * W, (y0 + y1) / 2 * H), width=1.5)
-    png = page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY).tobytes("png")
+    png = page.get_pixmap(dpi=200, colorspace=GRAY).tobytes("png")
     return png, _Engine(words + [("tail", (0.778, y0, 1.569, y1))])
 
 
@@ -156,7 +156,7 @@ def test_detect_image_file_reads_past_an_off_page_box():
 
 def test_detect_pdf_reads_past_an_off_page_box():
     png, engine = _struck_line()
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=300, height=120)
     page.insert_image(page.rect, stream=png)                # an image-only, scanned page
     res = st.detect_pdf(doc.tobytes(), ocr=rapidocr_backend(engine=engine))
@@ -253,8 +253,9 @@ def test_a_cjk_character_inside_a_word_becomes_a_space():
 
 
 def _han_page():
-    """A 200-dpi RGB render of a Chinese and a Japanese line, set in PyMuPDF's built-in CJK fonts."""
-    doc = pymupdf.open()
+    """A 200-dpi RGB render of a Chinese and a Japanese line in CJK fonts the PDF does not embed,
+    which PDFium draws with the system's CJK fonts (CI installs two)."""
+    doc = Doc()
     page = doc.new_page(width=420, height=150)
     page.insert_text((30, 60), "合同双方应当按照约定全面履行义务。", fontsize=16, fontname="china-s")
     page.insert_text((30, 100), "第五条 秘密保持義務は存続する。", fontsize=16, fontname="japan")
@@ -268,6 +269,10 @@ def test_real_rapidocr_reads_a_cjk_page_unchanged():
 
     from pdf_strikethrough.ocr import _CJK
     engine, image = RapidOCR(params={"Global.use_cls": False}), _han_page()
+    dark = image.min(axis=2) < 128
+    half = dark.shape[0] * 80 // 150        # the lines sit on 60 and 100 pt of the 150 pt page
+    assert dark[:half].any() and dark[half:].any(), (
+        "PDFium drew a line blank: it found no CJK font for it on this system")
     kept = rapidocr_backend(engine=engine)(image)
     read = rapidocr_backend(engine=engine, drop_lone_cjk=False)(image)
     assert _texts(kept) == _texts(read)

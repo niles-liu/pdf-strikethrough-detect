@@ -43,7 +43,8 @@ jobs:
       - name: Test the built wheel
         run: |
           python -m venv /tmp/wheeltest
-          /tmp/wheeltest/bin/python -m pip install --upgrade pip pytest
+          # pytest, and reportlab, which writes the tests' PDFs (a dev dependency, not the wheel's)
+          /tmp/wheeltest/bin/python -m pip install --upgrade pip pytest "reportlab>=5"
           /tmp/wheeltest/bin/python -m pip install "$(ls dist/*.whl)"
           cp -r tests /tmp/wheeltest/tests
           cd /tmp/wheeltest && ./bin/python -m pytest tests/ -q

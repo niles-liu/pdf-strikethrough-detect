@@ -30,7 +30,7 @@ Steps 1 and 2 are also how a "contribute a failing page" bug report becomes trai
 ## Notes
 
 - **Crops train as the detector scored them.** `dump_crops` writes each crop the detector scored
-  as a PNG, each pixel rounded to the nearest grey level so the PNG holds the crop exactly, and
+  as a PNG, each pixel rounded to the nearest gray level so the PNG holds the crop exactly, and
   records in its row the settings `std_crop` made it with
   (`"std_crop": {"paper_white_from": ..., "shade_white_frac": ...}`). When a row records the
   settings, the script trains on its crop as dumped. It standardizes any other crop through the
@@ -39,10 +39,10 @@ Steps 1 and 2 are also how a "contribute a failing page" bug report becomes trai
   made with different settings. Detect with the recorded settings (`cnn.PAPER_WHITE_FROM` and
   `cnn.SHADE_WHITE_FRAC`) to score words as the model was trained. A crop an image editor saved
   again as a 16-bit PNG, or with transparent paper, reads as the 8-bit crop it holds, with
-  transparency laid over white; a transparent grey level in a 16-bit greyscale PNG is ignored.
+  transparency laid over white; a transparent gray level in a 16-bit grayscale PNG is ignored.
 - **Dumps from 0.14.0 or earlier.** Their rows record no settings, and the script counts them in a
   note. Standardizing their crops again does not reliably give the crops the detector now scores:
-  0.14.0 left paper at 240 to 254 as a faint grey ground, which later releases take to white. Dump
+  0.14.0 left paper at 240 to 254 as a faint gray ground, which later releases take to white. Dump
   such scans again with the release you train with, into a new directory: a dump replaces the
   `crops.jsonl` it writes to, labels included. A model trained with 0.14.0 saw that ground: use
   it with `cnn.PAPER_WHITE_FROM = 240`, or train a new one on a new dump.
@@ -159,7 +159,8 @@ Steps 1 and 2 are also how a "contribute a failing page" bug report becomes trai
   its meta stay. An export stopped after the replace leaves the new ONNX without a usable meta
   (none, or a partly written one, which the loader refuses), never beside the old meta.
 - **Dev-only dependencies.** Training needs `torch`, and exporting needs `onnx`, which torch's ONNX
-  exporter imports (`pip install torch onnx`; the script checks for both before it trains). The
-  package itself runs on ONNX Runtime with no torch dependency.
+  exporter imports (`pip install torch --index-url https://download.pytorch.org/whl/cpu` for the
+  CPU build, then `pip install onnx`; the script checks for both before it trains). The package itself runs on
+  ONNX Runtime with no torch dependency.
 - **A meaningful model needs a real corpus.** A handful of crops from one PDF will overfit: this
   is the pipeline, not a substitute for collecting a labeled set.

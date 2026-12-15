@@ -8,8 +8,8 @@ import os
 import warnings
 from pathlib import Path
 
-import pymupdf
 import pytest
+from _pdfgen import Doc, Rect, has_glyphs
 
 import pdf_strikethrough as st
 from pdf_strikethrough import __main__ as cli
@@ -133,19 +133,8 @@ end
 end"""
 
 
-def _break_font(doc, page, fontname):
-    for xref, _ext, _type, _base, name, *_ in page.get_fonts():
-        if name == fontname:
-            cmap = doc.get_new_xref()
-            doc.update_object(cmap, "<<>>")
-            doc.update_stream(cmap, _BROKEN_CMAP)
-            doc.xref_set_key(xref, "ToUnicode", f"{cmap} 0 R")
-            return
-    raise AssertionError(f"no font {fontname} on the page")
-
-
 def _strike(page, word):
-    r = {w[4]: pymupdf.Rect(w[:4]) for w in page.get_text("words")}[word]
+    r = {w[4]: Rect(w[:4]) for w in page.get_text("words")}[word]
     y = (r.y0 + r.y1) / 2
     page.draw_line((r.x0 - 1, y), (r.x1 + 1, y), width=0.8)
 
@@ -153,15 +142,14 @@ def _strike(page, word):
 def _broken_pdf():
     """Prose in Helvetica with 'old' struck, and an equation line in Times-Roman whose map is
     broken, with its last word struck: 'E = k(0.955)-x' reads 'E ൅ kሺ0.955ሻെx'."""
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=420, height=300)
     page.insert_text((40, 60), "The old rate is computed as follows:", fontname="helv",
                      fontsize=11)
     page.insert_text((40, 90), "E = k(0.955)-x", fontname="tiro", fontsize=11)
-    _break_font(doc, page, "tiro")
-    doc = pymupdf.open("pdf", doc.tobytes())          # reopened, so the text reads the new map
-    _strike(doc[0], "old")
-    _strike(doc[0], "kሺ0.955ሻെx")
+    page.set_tounicode("tiro", _BROKEN_CMAP)          # the words below read the new map
+    _strike(page, "old")
+    _strike(page, "kሺ0.955ሻെx")
     return doc.tobytes()
 
 
@@ -192,9 +180,9 @@ def test_on_garbled_drop_leaves_the_words_out_of_the_text():
 
 
 def _two_broken_pages():
-    doc = pymupdf.open()
+    doc = Doc()
     for _ in range(2):
-        doc.insert_pdf(pymupdf.open("pdf", _broken_pdf()))
+        doc.insert_pdf(_broken_pdf())
     return doc.tobytes()
 
 
@@ -213,12 +201,10 @@ def test_one_warning_per_document_and_a_note_per_page():
     assert "markdown" not in str(caught[0].message)       # no text was assembled
 
 
-def test_low_level_detectors_flag_the_record():
-    with pymupdf.open("pdf", _broken_pdf()) as doc:
-        page = doc[0]
-        for detect in (st.native_page_strikes, st.native_flag_strikes):
-            recs = {r["text"]: r for r in detect(page, 0)}
-            assert recs["kሺ0.955ሻെx"].get("garbled") is True, detect.__name__
+def test_low_level_detector_flags_the_record():
+    with st.open_pdf(_broken_pdf()) as doc:
+        recs = {r["text"]: r for r in st.native_page_strikes(doc[0], 0)}
+        assert recs["kሺ0.955ሻെx"].get("garbled") is True
 
 
 def test_cli_json_lists_garbled_words_without_doubling_the_warning(tmp_path, capsys):
@@ -304,7 +290,7 @@ def test_strikethroughs_in_pdf_flags_the_record():
 
 
 def test_clean_pdf_has_no_garbled_words():
-    doc = pymupdf.open()
+    doc = Doc()
     doc.new_page().insert_text((40, 60), "E = k(0.955) - x, all in one font", fontname="tiro")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -346,22 +332,19 @@ def _font(script):
     """The first font file found that has a glyph for every character of the script's text."""
     index = _font_index()
     for name in _FONTS[script]:
-        if name.lower() in index:
-            font = pymupdf.Font(fontfile=str(index[name.lower()]))
-            if all(font.has_glyph(ord(c)) for c in REAL[script] if not c.isspace()):
-                return index[name.lower()]
+        if name.lower() in index and has_glyphs(index[name.lower()], REAL[script]):
+            return index[name.lower()]
     return None
 
 
 def _genuine_pdf(script, font, broken=False):
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=595, height=842)
-    rc = page.insert_textbox(pymupdf.Rect(40, 120, 555, 800), REAL[script], fontsize=11,
-                             fontname="G", fontfile=str(font))
+    rc = page.insert_textbox(Rect(40, 120, 555, 800), REAL[script], fontsize=11, fontfile=font)
     assert rc >= 0, "the text did not fit"
     if broken:
         page.insert_text((40, 80), "E = k(0.955)-x", fontname="tiro", fontsize=11)
-        _break_font(doc, page, "tiro")
+        page.set_tounicode("tiro", _BROKEN_CMAP)
     return doc.tobytes()
 
 

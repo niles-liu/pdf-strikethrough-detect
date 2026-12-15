@@ -8,25 +8,18 @@ was struck.
 
     python examples/rag_provenance.py
 
-Only needs the base install (pymupdf ships with the package).
+Only needs the base install (the sample PDF is written with pypdfium2, which ships with the
+package).
 """
-import pymupdf
-
 import pdf_strikethrough as st
+
+from _redline import redline_pdf
 
 
 def build_redline_pdf() -> bytes:
     """One page striking 'the old rate of 5%' out of a sentence."""
-    doc = pymupdf.open()
-    page = doc.new_page(width=595, height=842)
-    page.insert_text((72, 120), "The fee is the old rate of 5% billed monthly.", fontsize=14)
-    words = {w[4]: pymupdf.Rect(w[:4]) for w in page.get_text("words")}
-    for token in ("the", "old", "rate", "of", "5%"):
-        r = words[token]
-        ymid = (r.y0 + r.y1) / 2
-        page.draw_line(pymupdf.Point(r.x0, ymid), pymupdf.Point(r.x1, ymid),
-                       width=1.2, color=(0.8, 0, 0))
-    return doc.tobytes()
+    return redline_pdf("The fee is the old rate of 5% billed monthly.",
+                       struck=("the", "old", "rate", "of", "5%"), color=(0.8, 0, 0), width=1.2)
 
 
 def main() -> None:

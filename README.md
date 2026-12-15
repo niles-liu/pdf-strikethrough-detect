@@ -29,13 +29,10 @@ res["markdown"]       # deletions as ~~struck~~
 ```bash
 pip install pdf-strikethrough-detect
 pip install "pdf-strikethrough-detect[rapidocr]"    # free OCR for scans, no system binary
-pip install "pdf-strikethrough-detect[markdown]"    # clean_markdown() via pymupdf4llm
 pip install "pdf-strikethrough-detect[tesseract]"   # word-level OCR (needs the tesseract binary)
-pip install "pdf-strikethrough-detect[torch]"       # a .pt model fallback (training: + onnx)
 ```
 
-The model (~318 KB) ships in the wheel and runs on ONNX Runtime on the CPU. On Python 3.11+
-`[markdown]` installs PyMuPDF 2.0; to stay below 2.0 there, install `pymupdf4llm<2` instead.
+The model (~318 KB) ships in the wheel and runs on ONNX Runtime on the CPU.
 
 ## Born-digital PDFs
 
@@ -45,30 +42,27 @@ no model. Pick the detector with `method=`:
 | `method=` | Reads | Gives |
 |---|---|---|
 | `"vector"` (default) | stroke geometry, and U+0336 overlay characters (`o̶f̶`) | exact partial spans, stroke color and width |
-| `"flag"` | MuPDF's strikeout flag | also font-attribute strikes |
 | `"annot"` | `/StrikeOut` annotations | the redline's author and dates |
-| `"both"` | all three | the most recall |
+| `"both"` | the two together | the vector records, plus words struck only by an annotation, with each annotation's author and dates |
 
 A word counts as fully struck only when every character is, so in `~~December~~May` the `May`
 stays in `clean_text`; `chars` and `char_span` give the struck characters. `bbox_frac` is in
 fractions of the rendered page. Every record key is a `TypedDict` in `pdf_strikethrough.types`.
 
-**Accuracy.** On 10 public redline PDFs (federal and California regulatory redlines and a
-municipal code, 55.7k struck words), 99.8% of vector detections are confirmed by MuPDF's
-strikeout flag (99.6 to 100% per document), and the flag finds 1.3% more words. The flag can
-also include the letter right after a strike when no space follows (`DecemberM` of `DecemberMay`),
-more often under PyMuPDF 2.0; `vector` and `both` stop at `December`.
+**Accuracy.** Measured with 0.14.2, which could also read MuPDF's strikeout flag: on 10 public
+redline PDFs (federal and California regulatory redlines and a municipal code, 55.7k struck words),
+99.8% of vector detections were confirmed by that flag (99.6 to 100% per document;
+[the script, at v0.14.2](https://github.com/niles-liu/pdf-strikethrough-detect/blob/v0.14.2/benchmarks/confirmation_rate.py)).
+0.15.0 no longer reads the flag. On these PDFs, 57 of its `vector` records (0.10%) differ from
+0.14.2's in text or presence; see the CHANGELOG.
 
 **Garbled text layers.** Some PDFs map glyphs to the wrong characters: Word's Cambria Math
 equations read `·(0.955) −` as `⋅ሺ0.955ሻെ`. `detect_pdf` lists such words in
 `res["garbled_words"]`, marks a struck one `garbled: True`, notes each page in `res["warnings"]`
 and issues one `GarbledTextWarning`. `on_garbled="drop"` (CLI `--on-garbled drop`) leaves them out
-of the text. Not caught: a broken map that gives Latin, Greek or Cyrillic letters or U+FFFD, or
-one that gives only letters of a single script in a non-math font, since that reads like real
-text.
-
-`clean_markdown()` (needs `[markdown]`) keeps pymupdf4llm's layout, but it reads MuPDF's flag, not
-the vector strokes, and covers born-digital pages only: `help(st.clean_markdown)`.
+of the text. Not caught: a broken map that gives Latin, Greek or Cyrillic letters, U+FFFD or
+control characters, or one that gives only letters of a single script in a non-math font, since
+that reads like real text.
 
 ## Scanned pages and images
 
@@ -82,12 +76,13 @@ struck = [w for w in res["words"] if w["final"]]
 `detect_pdf` routes each page: native pages take the exact path, scanned pages go through stroke
 geometry, OCR word boxes and StrikeNet (the bundled model), and `markdown`, `clean_text` and
 `passages` cover both. A scanned page with no OCR raises `OcrRequiredError` (`on_missing_ocr="skip"`
-skips it). A password-protected PDF raises `EncryptedPdfError`, and a file that is not a readable
-PDF (an image, say, or one whose page tree MuPDF cannot walk) raises `InvalidPdfError` before any
-page is detected. A damaged file whose page count changes as MuPDF repairs it while reading the
-pages raises it too, possibly after some pages are detected. A page tree holding pages MuPDF does
-not read (a `/Count` in it too low) gives a warning with the count. An image's dpi comes from its
-metadata (else 200), and a photo's EXIF rotation is applied.
+skips it). A PDF that needs a password to open raises `EncryptedPdfError`; one locked only
+against editing is read. A file that is not a readable PDF (an image, say, or one whose page tree
+is broken) raises `InvalidPdfError` before any page is detected. A damaged or cut-short file is
+repaired as it opens, with a warning that text or drawings may be missing. Every page the page
+tree holds is read: a `/Count` claiming more pages than it holds gives a warning with both counts,
+and a page the tree names but the file does not hold is read blank, with a warning. An image's dpi
+comes from its metadata (else 200), and a photo's EXIF rotation is applied.
 
 Every record has a `verdict`: `"struck"`, `"clean"` or `"unsure"`, and `final` is true exactly when
 it is `"struck"`. Born-digital records are always `"struck"`. On a scan, `"clean"` means StrikeNet
@@ -102,12 +97,12 @@ copy of `res["words"]` with a reviewer's changes to `final`, `st.render_text(res
 
 OCR supplies the word boxes; geometry and the model do the detecting. Measured by rasterizing
 born-digital redline pages and scoring against the native detector's strikes (3 documents, 24
-pages, 2,170 strikes;
+pages, 2,165 strikes;
 [`benchmarks/scanned_recovery.py`](https://github.com/niles-liu/pdf-strikethrough-detect/blob/main/benchmarks/scanned_recovery.py)):
 
 | Backend | Setup | Strikes recovered | Word boxes |
 |---|---|---|---|
-| Azure Document Intelligence (`di_result=`) | cloud, paid | 95.2% with the default; 97.9% with `confidence_free()` | exact words |
+| Azure Document Intelligence (`di_result=`) | cloud, paid | 95.6% with the default; 98.1% with `confidence_free()` | exact words |
 | RapidOCR (`[rapidocr]`) | pip only | 97.3% | phrases |
 | Tesseract (`[tesseract]`) | system binary | not benchmarked | words |
 
@@ -117,7 +112,7 @@ which uses the Azure DI calibration (`ScanConfig()`). That calibration was built
 forms, where DI reads struck words lower than clean ones; on a crisp printed scan it reads them
 alike. On 472 printed pages with DI words (synthetic redlines, Senate bills and a public redline
 corpus, none from the frontier benchmark's test sets), the default finds 88.9% of struck words and
-marks 203 of 111,955 live ones; `confidence_free()` finds 92.6% and marks 719. Every `ScanConfig`
+marks 202 of 111,955 live ones; `confidence_free()` finds 92.6% and marks 718. Every `ScanConfig`
 constructor and preset except `confidence_free()` uses the DI calibration unless given
 `confidence_gating=False`: with another engine, start from `ScanConfig.confidence_free(...)`, which
 takes the same fields.
@@ -139,11 +134,12 @@ as a letter page); an OCR backend of your own is handed every page.
 own labeled data with `pdf_strikethrough.calibration` and pass it as `recall_first(cnn_p_hi=...)`.
 
 **Degraded ruled forms (provisional).** On faint, heavily ruled scans, printed rules crossing text
-read as strikes. On a private labeled corpus, `ScanConfig.ruled_forms(rescue_clean_chains=False)`
-cuts false strikes from 133 to 26 (44 with `ruled_forms()` alone, 108 with
-`rescue_clean_chains=False` alone), with recall unchanged. `rescue_clean_chains=False` does nothing
-under `confidence_free()`. On a clean scan both cost recall, since a real strike there is also solid
-and straight and leaves OCR undamaged. Provisional: pin exactly if you rely on them.
+read as strikes. On a private labeled corpus (measured with 0.14.2),
+`ScanConfig.ruled_forms(rescue_clean_chains=False)` cuts false strikes from 133 to 26 (44 with
+`ruled_forms()` alone, 108 with `rescue_clean_chains=False` alone), with recall unchanged.
+`rescue_clean_chains=False` does nothing under `confidence_free()`. On a clean scan both cost
+recall, since a real strike there is also solid and straight and leaves OCR undamaged.
+Provisional: pin exactly if you rely on them.
 
 ## Other inputs
 
@@ -233,7 +229,7 @@ middle. Reading order is column-aware.
 | Printed scans | validated (the recovery table above) |
 | Two-column pages, struck table rows, strikes across hyphenated line breaks | handled |
 | CJK text-layer PDFs | handled: a strike is horizontal whatever the script |
-| CJK scans | many false strikes: 13 to 29% of unstruck Korean, Chinese and Japanese words on synthetic 200 dpi sans-serif scans (a serif Chinese font more than doubled it), from horizontal strokes inside characters; check `markdown` before trusting `clean_text` |
+| CJK scans | many false strikes: 13 to 29% of unstruck Korean, Chinese and Japanese words on synthetic 200 dpi sans-serif scans, measured with 0.14.2 (a serif Chinese font more than doubled it), from horizontal strokes inside characters; check `markdown` before trusting `clean_text` |
 | Handwritten strikes | mostly missed: under 5% of struck words found on BRESSAY's pages (a public dataset of handwriting); on such pages `st.cnn.PAPER_WHITE_FROM = 240` marks fewer live words, for as many struck ones with Azure DI words and fewer with RapidOCR words (CHANGELOG, 0.14.2) |
 | Dashed strikes | often found only in part |
 | Strikes steeper than 12° (PDF) or 25° (scan) | not found |
@@ -251,6 +247,13 @@ ocr = st.rapidocr_backend(params={"Rec.lang_type": LangRec.KOREAN,
                                   "Rec.ocr_version": OCRVersion.PPOCRV5,
                                   "Rec.model_type": ModelType.MOBILE})
 ```
+
+Renders (`render_page_gray`, overlays, and the pages OCR reads) draw a font a PDF does not embed
+with PDFium's built-in fonts, so they do not depend on the fonts the system has; a Chinese,
+Japanese or Korean font is drawn with the system's. The built-in fonts cover Latin text only, so
+text in another script in such a font, Cyrillic or Greek for example, can be missing from a render.
+Importing the package sets this for the whole process: other code in it that draws PDFs with
+pypdfium2 gets the same fonts.
 
 A [failing-page report](https://github.com/niles-liu/pdf-strikethrough-detect/issues/new?template=failing-page.md)
 with `--dump-crops` output is the fastest way to get a case fixed.
@@ -294,8 +297,9 @@ The top-level package (`import pdf_strikethrough as st`) exports these names, pl
 
 | Group | Names |
 |---|---|
-| High-level | `strikethroughs_in_pdf`, `clean_markdown`, `provenance_text`, `render_text`, `detect_pdf`, `detect_image_file`, `detect_scanned_image`, `strikethroughs_in_docx`, `open_pdf`, `render_page_gray`, `render_overlay`, `save_overlays` |
-| Native detectors | `native_page_strikes`, `native_flag_strikes`, `native_annot_strikes`, `native_doc_strikes`, `page_strikes`, `native_markdown`, `strip_struck_markdown` |
+| High-level | `strikethroughs_in_pdf`, `provenance_text`, `render_text`, `detect_pdf`, `detect_image_file`, `detect_scanned_image`, `strikethroughs_in_docx`, `open_pdf`, `render_page_gray`, `render_overlay`, `save_overlays` |
+| Documents and pages | `Document` (what `open_pdf` returns), `Page` (its pages) |
+| Native detectors | `native_page_strikes`, `native_annot_strikes`, `native_doc_strikes`, `page_strikes` |
 | Scanned geometry + classifier | `strike_lines`, `ink_mask`, `to_gray_u8`, `analyze_scanned_page`, `ScanConfig`, `classify_page_source`, `apply_cnn_verdict` |
 | CNN | `score_word`, `score_crops`, `std_crop`, `word_crop_px`, `verdict_of`, `get_model_meta`, `ensure_model` |
 | Active learning + calibration | `dump_crops`, `pdf_strikethrough.calibration` (`threshold_for_recall`, `threshold_for_precision`, `conformal_threshold`, `pr_curve`) |
@@ -321,6 +325,10 @@ don't recognize. The telemetry report has its own `telemetry_version` under the 
 
 MIT, for this package's own code.
 
-It depends on [PyMuPDF](https://github.com/pymupdf/PyMuPDF), which is licensed under the GNU AGPL
-v3.0 or commercially by Artifex; so is pymupdf4llm, used by the optional `markdown` extra. Using this
-package in a closed-source product or a hosted service may require a PyMuPDF commercial license.
+Its direct dependencies are permissively licensed: pypdfium2 (Apache 2.0 or BSD 3-Clause) and the
+PDFium it bundles (BSD 3-Clause with Apache 2.0 parts), pypdf (BSD 3-Clause), NumPy, SciPy, Pillow
+and ONNX Runtime. No direct dependency, required or optional, is under the GNU GPL or AGPL. The
+packages they install and the libraries bundled in their wheels carry their own licenses, listed in
+each wheel. Up to 0.14.2 the package depended on PyMuPDF (GNU AGPL v3.0 or a commercial license).
+The frontier benchmark's tooling in `benchmarks/frontier/` is separate and uses PyMuPDF; see
+[`NOTICE`](https://github.com/niles-liu/pdf-strikethrough-detect/blob/main/NOTICE).
