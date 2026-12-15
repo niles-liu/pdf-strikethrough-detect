@@ -20,11 +20,12 @@ XObjects in place) orders them, its characters keeping PDFium's order within it.
   (the same codes at nearly the same place: the overlay mark after a narrow letter, say); MuPDF
   keeps that too. Each one on the page itself (not in a form XObject: a known difference) is read
   on a page of its own, where nothing comes before it, then put back.
-- Text: each character's own code (``FPDFText_GetUnicode``: the page text PDFium hands back whole
-  leaves some characters out, U+0093 and U+0094 among them, and every later one would be out of
-  step). UTF-16 surrogate pairs are joined into one character; PDFium's mark for a hyphen it joins
-  across a line break (U+0002; U+FFFE in its page text) reads as '-'. PDFium reads a ToUnicode
-  soft hyphen (U+00AD) as '-' too, where MuPDF keeps it: a known difference.
+- Text: each character's own code (``FPDFText_GetUnicode``), read in one call through the page
+  text PDFium hands back whole, which is checked (:func:`_units`: it leaves some characters out,
+  U+0093 and U+0094 among them, and marks some U+FFFE). UTF-16 surrogate pairs are joined into one
+  character; PDFium's mark for a hyphen it joins across a line break (U+0002; U+FFFE in its page
+  text) reads as '-'. PDFium reads a ToUnicode soft hyphen (U+00AD) as '-' too, where MuPDF keeps
+  it: a known difference.
 - Box: the em box, ``[0, advance] x [descender, ascender]`` times the font size, through the
   character's matrix at its origin, then its bounds. When ascender - descender is under 1 (a
   correction of PyMuPDF's), the box is exactly 1 em of the span size tall: both are scaled by
@@ -222,6 +223,24 @@ def _address_returning(fn):
 _GET_OBJECT_ADDRESS = _address_returning(R.FPDFText_GetTextObject)
 
 
+def _units(tp, n):
+    """The codes of text page `tp`'s `n` characters, each as ``FPDFText_GetUnicode`` gives it,
+    read in one call where that is the same: PDFium's page text has one code per character unless
+    it leaves some out (then all are read one by one), and gives U+FFFE where a character's own
+    code is U+0000 or PDFium's U+0002 mark for a hyphen joined across a line break (each U+FFFE is
+    read again on its own). Measured on synthetic pages (every code point of the Basic
+    Multilingual Plane, every surrogate in a pair and lone, a sample of the other planes, glyph
+    codes with no ToUnicode entry) and on the public corpus: no other code differs."""
+    buf = (ctypes.c_ushort * (n + 1))()
+    if R.FPDFText_GetText(tp, 0, n, buf) != n + 1:
+        return [R.FPDFText_GetUnicode(tp, k) for k in range(n)]
+    units = buf[:n]
+    if 0xFFFE in units:
+        units = [R.FPDFText_GetUnicode(tp, k) if u == 0xFFFE else u
+                 for k, u in enumerate(units)]
+    return units
+
+
 def _then(m, n):
     """The matrix that applies ``m`` and then ``n`` (both ``(a, b, c, d, e, f)``)."""
     a, b, c, d, e, f = m
@@ -263,6 +282,55 @@ def _text_objects(raw_page):
                      m if outer is None else _then(m, outer))
     walk(R.FPDFPage_CountObjects(raw_page), lambda i: R.FPDFPage_GetObject(raw_page, i), None)
     return out
+
+
+def surely_has_word_text(page):
+    """True when the words of :class:`TextLayer` of `page` surely hold one with text (not all
+    white space), found from a character or two without reading the layer; None when this
+    cannot tell. A character a text object draws makes such a word when its text (as
+    ``_read_glyphs`` maps it) has a character that is neither white space nor a word delimiter,
+    when ``_place`` keeps it (it drops only a character whose ink box is wholly off the page) and
+    when it starts a glyph (one at the origin of the character before it may join that one)."""
+    raw_page = page.raw
+    rot = R.FPDFPage_GetRotation(raw_page)
+    if rot:
+        R.FPDFPage_SetRotation(raw_page, 0)
+    try:
+        tp = R.FPDFText_LoadPage(raw_page)
+    finally:
+        if rot:
+            R.FPDFPage_SetRotation(raw_page, rot)
+    if not tp:
+        return None
+    try:
+        L, B, Rr, T = page_box(page)
+        n = R.FPDFText_CountChars(tp)
+        x, y = ctypes.c_double(), ctypes.c_double()
+        l_, r_, b_, t_ = (ctypes.c_double() for _ in range(4))
+        prev = None                       # the origin of the last character a text object draws
+        i = 0
+        while i < n:
+            u = R.FPDFText_GetUnicode(tp, i)
+            j = i + 1
+            if not _GET_OBJECT_ADDRESS(tp, i):
+                i = j
+                continue
+            if 0xD800 <= u < 0xDC00 and j < n and 0xDC00 <= R.FPDFText_GetUnicode(tp, j) < 0xE000:
+                text = chr(0x10000 + ((u - 0xD800) << 10) + (R.FPDFText_GetUnicode(tp, j) - 0xDC00))
+                j += 1
+            else:
+                text = "-" if u in (2, 0xFFFE) else chr(u)
+            R.FPDFText_GetCharOrigin(tp, i, x, y)
+            at = (x.value, y.value)
+            if at != prev and any(c not in WORD_DELIMITERS and not c.isspace() for c in text):
+                if not R.FPDFText_GetCharBox(tp, i, l_, r_, b_, t_) or not (
+                        r_.value < L or l_.value > Rr or t_.value < B or b_.value > T):
+                    return True
+            prev = at
+            i = j
+        return None
+    finally:
+        R.FPDFText_ClosePage(tp)
 
 
 class TextLayer:
@@ -319,7 +387,7 @@ class TextLayer:
         n = R.FPDFText_CountChars(tp)
         if n <= 0:
             return
-        units = [R.FPDFText_GetUnicode(tp, k) for k in range(n)]
+        units = _units(tp, n)
         x, y = ctypes.c_double(), ctypes.c_double()
         m = R.FS_MATRIX()
         get_obj, get_key, get_origin = R.FPDFText_GetTextObject, _GET_OBJECT_ADDRESS, \

@@ -459,6 +459,30 @@ def test_text_after_characters_pdfium_leaves_out_of_its_page_text_stays_in_step(
     assert texts(layer) == ["\x93", "\x94", "xyz", "end"]
 
 
+@pytest.mark.parametrize("lines, code_point, reads", [
+    (["(ab) Tj", "(cd) Tj"], None, 0),           # read whole: each character's own code
+    (["(con-) Tj", "(tinue) Tj"], None, 1),      # the joined hyphen's U+0002: U+FFFE, read again
+    (["(ab) Tj", "(A) Tj"], "0000", 1),          # U+0000: U+FFFE, read again
+    (["(ab) Tj", "(A) Tj"], "0093", "all"),      # left out of the page text: all read one by one
+])
+def test_codes_read_whole_are_each_characters_own(monkeypatch, lines, code_point, reads):
+    pdf = _Pdf()
+    fonts = {"O": _overlay_font(pdf, code_point)} if code_point else {}
+    content = bt(72, 700, lines[0]) + bt(72, 688, lines[1], font="O" if code_point else "C")
+    page = pdfium.PdfDocument(pdf.build([content], fonts))[0]
+    R = _textlayer.R
+    tp = R.FPDFText_LoadPage(page.raw)
+    try:
+        n = R.FPDFText_CountChars(tp)
+        own = [R.FPDFText_GetUnicode(tp, k) for k in range(n)]
+        real, calls = R.FPDFText_GetUnicode, []
+        monkeypatch.setattr(R, "FPDFText_GetUnicode", lambda t, k: calls.append(k) or real(t, k))
+        assert _textlayer._units(tp, n) == own
+        assert len(calls) == (n if reads == "all" else reads)
+    finally:
+        R.FPDFText_ClosePage(tp)
+
+
 def test_invisible_text_has_alpha_zero():
     page = (bt(72, 700, "3 Tr (hidden) Tj 0 Tr") + "q /G0 gs " + bt(72, 680, "(clear) Tj") + "Q\n"
             + bt(72, 660, "(shown) Tj"))

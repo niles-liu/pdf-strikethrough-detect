@@ -224,9 +224,8 @@ def classify_page_source(page, *, _words=None):
     layer over a raster (a scan filling only part of the page is still a scan).
 
     ``_words`` takes the page's words from a caller that has them (read here otherwise, only on
-    the light-image branch that needs them)."""
+    the light-image branch that needs them, and only when a character or two cannot tell)."""
     page = _backend.public_page(page)
-    words = _words
     img_cov = _image_coverage(page)
     if img_cov >= IMG_COVER_SCANNED:
         visible, invisible = _text_visibility(page)
@@ -235,9 +234,11 @@ def classify_page_source(page, *, _words=None):
         if visible and has_drawings and not invisible:
             return "native"
         return "scanned"
-    if words is None:
-        words = page.words()
-    if any(w[4].strip() for w in words):
+    if _words is not None:
+        has_text = any(w[4].strip() for w in _words)
+    else:
+        has_text = page.surely_has_word_text() or any(w[4].strip() for w in page.words())
+    if has_text:
         if img_cov >= 0.05 and _text_visibility(page) == (False, True):
             return "scanned"
         return "native"
