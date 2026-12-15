@@ -6,7 +6,8 @@ item), a thin filled bar ("re"/"qu" item, or a thin fill-only path), or (dashed 
 run of short segments / a flat cubic bezier ("c" item), all painted over the text. A word is struck
 where a stroke runs through its STRIKE BAND, fully or in part ('semi-' of 'semi-monthly', '19' of
 '192012'); where its character boxes are estimated, or the stroke enters it from outside, the
-grazing guards of :func:`_struck_span` drop a stroke end that only clips it. The band is measured
+grazing guards of :func:`_struck_span` drop a stroke end that only clips it, unless, over exact
+character boxes, the stroke stops at a character boundary ('~~T~~the'). The band is measured
 from the glyph baseline (the characters' origins) in ems of the height the glyphs are drawn at:
 STRIKE_BAND_LO..STRIKE_BAND_HI above the baseline (to
 STRIKE_BAND_HI_LEVEL for a level stroke), so an underline drawn at or under the baseline and an
@@ -51,6 +52,10 @@ from . import _backend
 STRUCK_COV = 0.50        # >= this: kept, however few characters the run holds
 PARTIAL_COV = 0.25       # >= this AND >= 2 chars: kept; below = a grazing stroke end
 CHAR_STRUCK_COV = 0.50   # a character is struck when the strike covers this much of its width
+FULL_CHAR_COV = 0.90     # over exact boxes, an edge run is kept at any coverage when the strike
+                         # covers this much of each of its characters and leaves this much of the
+                         # next one bare: it stops at a character boundary, where a stroke end that
+                         # only clips a neighbor stops inside a character
 MIN_STROKE_LEN = 3.0     # pt; a strike stroke (or a chained run of dashes) is at least this long
 MAX_STROKE_SLOPE = math.tan(math.radians(12.0))  # a strike line leans at most this much...
 MAX_STROKE_DY = 1.5      # pt; ...and one rising more is tested in level pieces (see horiz_strokes)
@@ -920,13 +925,17 @@ def _mark_garbled(page, out, words, chars=None, garbled=None):
     return out
 
 
-def _struck_span(txt, struck, cov, exact, enters=(False, False)):
+def _struck_span(txt, struck, cov, exact, enters=(False, False), shares=None):
     """``(c0, c1, full)`` from a word's per-character struck mask, or None when the marks are not a
     deletion. Full only when every character is struck; otherwise the longest struck run is the
     partial span. The grazing guards (`cov` below PARTIAL_COV, or under 2 characters below
     STRUCK_COV) drop a stroke end clipping a neighbor; they apply when the boxes are not `exact`
     or the run touches an edge the mark `enters` from outside ``(from_left, from_right)``. A mark
-    inside a word with exact boxes is a strike however small ('(ed)' striking just the 'd')."""
+    inside a word with exact boxes is a strike however small ('(ed)' striking just the 'd'), and
+    so is a run at an edge the mark enters from where the mark stops at a character boundary
+    (:func:`_stops_at_a_boundary`, from `shares`): a deletion that starts or ends inside a word,
+    with no space between ('~~T~~the', 'information~~,~~ ~~and~~'), where a grazing stroke end
+    stops inside a character."""
     runs = _runs(struck)
     if not runs:
         return None
@@ -935,8 +944,23 @@ def _struck_span(txt, struck, cov, exact, enters=(False, False)):
     c0, c1 = max(runs, key=lambda r: r[1] - r[0])
     overshoot = (c0 == 0 and enters[0]) or (c1 == len(txt) and enters[1])
     if (not exact or overshoot) and (cov < PARTIAL_COV or (cov < STRUCK_COV and c1 - c0 < 2)):
-        return None
+        if not (exact and shares is not None
+                and _stops_at_a_boundary(shares, c0, c1, from_left=c0 == 0 and enters[0])):
+            return None
     return c0, c1, False
+
+
+def _stops_at_a_boundary(shares, c0, c1, from_left):
+    """Whether a mark entering a word from outside (`from_left`, or else from the right) stops at
+    a character boundary, as a deletion drawn over its characters does: it covers at least
+    FULL_CHAR_COV of each character of the run ``c0:c1`` and leaves at least FULL_CHAR_COV of the
+    next character inside the word bare. `shares` is each character's covered share of its width,
+    None at zero width (a ligature's tail, a combining mark), which is skipped; the run needs one
+    character with a width."""
+    run = [s for s in shares[c0:c1] if s is not None]
+    rest = shares[c1:] if from_left else shares[:c0][::-1]
+    nxt = next((s for s in rest if s is not None), 0.0)
+    return bool(run) and min(run) >= FULL_CHAR_COV and 1.0 - nxt >= FULL_CHAR_COV
 
 
 # One stroke piece through a word's text: ``(a, b)`` the part of it in the word's band, clipped to
@@ -1051,7 +1075,7 @@ def _stroke_span(word, txt, boxes, bands, exact, mid, roots=None):
     wx0, wx1 = word[0], word[2]
     merged, covered = _merged_intervals(wx0, wx1, [(m.a, m.b) for m in mid])
     cov = covered / max(wx1 - wx0, 1e-6)
-    struck = []
+    struck, shares = [], []                     # shares: each character's covered share
     for bx, bd in zip(boxes, bands):
         bx0, bx1 = bx[0], bx[2]
         own = merged
@@ -1061,9 +1085,11 @@ def _stroke_span(word, txt, boxes, bands, exact, mid, roots=None):
             # zero-width: the rest of a ligature ('fi' gives an 'f' spanning the glyph and an
             # 'i' at its right edge) or a combining mark, so it goes with the character before
             struck.append(struck[-1] if struck else any(a <= bx0 <= b for a, b in own))
+            shares.append(None)                 # no width to cover: see _stops_at_a_boundary
         else:
             covered = sum(max(0.0, min(b, bx1) - max(a, bx0)) for a, b in own)
             struck.append(covered >= CHAR_STRUCK_COV * (bx1 - bx0))
+            shares.append(covered / (bx1 - bx0))
     # a radical sign is struck when the strokes cross at least half its width and its radicand,
     # the character after it, is struck, whatever its own band says: TeX's math fonts hang the sign
     # from its origin, so the band read from there takes in a fraction bar above the sign and
@@ -1092,7 +1118,7 @@ def _stroke_span(word, txt, boxes, bands, exact, mid, roots=None):
                     struck[i] = True
                 prev = i
     enters = (any(m.x0 < wx0 - 1.0 for m in mid), any(m.x1 > wx1 + 1.0 for m in mid))
-    return _struck_span(txt, struck, cov, exact=exact, enters=enters), cov
+    return _struck_span(txt, struck, cov, exact=exact, enters=enters, shares=shares), cov
 
 
 def native_page_strikes(page, page_index, *, _page_words=None, _chars=None, _garbled=None):

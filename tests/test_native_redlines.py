@@ -77,6 +77,69 @@ def test_unstruck_trailing_punctuation_is_kept():
     assert res["clean_text"] == "the . Next"
 
 
+def _struck_from(text, start, end):
+    """`text` on one line with a strike from the end of `text[:start]` to the end of `text[:end]`:
+    the struck records as ``(text, chars)``."""
+    doc = Doc()
+    page = doc.new_page()
+    x, y = 72, 200
+    page.insert_text((x, y), text, fontsize=FS)
+    x0, x1 = (x + text_length(text[:i], fontsize=FS) for i in (start, end))
+    page.draw_line((x0, y - 0.3 * FS), (x1, y - 0.3 * FS), width=0.8)
+    return [(r["text"], r["chars"]) for r in st.detect_pdf(ours(_reopen(doc)))["words"]]
+
+
+def test_a_deletion_ending_on_a_glued_capital_strikes_just_that_letter():
+    # '~~the T~~the': the deletion runs from the word before through the capital a lowercase
+    # letter replaces, with no space between them
+    text = "keep the Tthe rest"
+    assert _struck_from(text, 5, 10) == [("the", "the"), ("Tthe", "T")]
+
+
+def test_a_deletion_starting_at_a_glued_comma_strikes_the_comma():
+    # 'information~~, and more~~': the stroke enters 'information,' from the right over its comma
+    text = "keep information, and more"
+    assert _struck_from(text, 16, len(text)) == [("information,", ","), ("and", "and"),
+                                                 ("more", "more")]
+
+
+def test_an_edge_run_is_kept_only_where_the_stroke_stops_at_a_character_boundary():
+    # the run 'T' of 'Tthe', entered from the left at a fifth of the word: kept when, over exact
+    # boxes, the stroke covers at least 90% of it and at most 10% of the 't' after it; a graze
+    # (75% of the 'T', or on into a fifth of the 't'), estimated boxes or no shares (the
+    # annotation path's call) stay dropped
+    args = ("Tthe", [True, False, False, False], 0.2)
+    left = (True, False)
+
+    def span(shares, exact=True):
+        return native._struck_span(*args, exact=exact, enters=left, shares=shares)
+
+    assert span([1.0, 0, 0, 0]) == span([0.9, 0.1, 0, 0]) == (0, 1, False)
+    assert span([0.75, 0, 0, 0]) is None
+    assert span([1.0, 0.2, 0, 0]) is None
+    assert span([1.0, 0, 0, 0], exact=False) is None
+    assert native._struck_span(*args, exact=True, enters=left) is None
+    # a leading combining mark has no width: on its own it is no run
+    assert native._struck_span("\u0301lazy", [True] + [False] * 4, 0.02, exact=True,
+                               enters=left, shares=[None, 0, 0, 0, 0]) is None
+
+
+@pytest.mark.parametrize("text, font, into", [("keep gone \u0301lazy", "helv+marks", 0.2),
+                                              ("keep gone lazy", "helv", 4.0)])
+def test_a_stroke_running_on_into_the_next_word_strikes_none_of_it(text, font, into):
+    # past a struck word into the next one: 0.2 pt, over a leading combining mark (no width of
+    # its own) and under a tenth of the 'l'; or 4 pt, over the 'l' and on into a fifth of the
+    # 'a', a stroke end stopping inside a character
+    doc = Doc()
+    page = doc.new_page()
+    page.insert_text((72, 200), text, fontsize=FS, fontname=font)
+    w = _words(page)
+    g, nxt = w["gone"], w[text.split()[-1]]
+    y = (g.y0 + g.y1) / 2
+    page.draw_line((g.x0, y), (nxt.x0 + into, y), width=0.8)
+    assert [r["text"] for r in st.strikethroughs_in_pdf(ours(_reopen(doc)))] == ["gone"]
+
+
 def test_overshoot_from_a_struck_neighbor_does_not_strike_a_character():
     doc = Doc()
     page = doc.new_page()
