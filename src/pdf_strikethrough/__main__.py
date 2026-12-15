@@ -301,7 +301,7 @@ def _cmd_detect_single(args, path):
         dc_source = sys.stdin.buffer.read() if path == "-" else path
         doc = None
         try:
-            if not is_image:                 # any document MuPDF opens, as the CLI always read
+            if not is_image:                 # a PDF, opened as detect_pdf opens one
                 dc_source = doc = _open_document(dc_source)
             summary = active.dump_crops(
                 dc_source, args.dump_crops, ocr=ocr, scan_config=scan_config, dpi=args.dpi,
@@ -342,21 +342,15 @@ def _cmd_detect_single(args, path):
         return _emit_result(args, res, overlay_source=None)   # overlay needs a PDF page renderer
 
     pdf_source = sys.stdin.buffer.read() if path == "-" else path
-    # Open (and gate encryption) as its own step so its error handling doesn't swallow mid-run
-    # RuntimeErrors from onnxruntime / PyMuPDF and mislabel them "cannot open FILE". Any document
-    # MuPDF opens, as the CLI always read; detect_pdf loads only the pages it reads (--pages).
-    doc = None
+    # Open as its own step so its error handling doesn't swallow mid-run RuntimeErrors from
+    # onnxruntime and mislabel them "cannot open FILE"; detect_pdf reads only the pages it is
+    # asked for (--pages).
     try:
         doc = _open_document(pdf_source)
-        st.detect._open_doc(doc, walk=False)  # the encryption gate and the page count
     except st.EncryptedPdfError as e:
-        if doc is not None:                  # PDFium refuses it as it opens it
-            doc.close()
         print(f"error: {e}", file=sys.stderr)
         return 2
     except (RuntimeError, st.InvalidPdfError) as e:   # corrupt/truncated/broken tree
-        if doc is not None:
-            doc.close()
         print(f"error: cannot open {path}: {e}", file=sys.stderr)
         return 1
     if page_subset is not None and page_subset[-1] >= doc.page_count:
@@ -671,9 +665,9 @@ def _cmd_detect_batch(args, inputs):
                 from concurrent.futures import ProcessPoolExecutor
                 from concurrent.futures.process import BrokenProcessPool
                 from multiprocessing import get_context
-                # spawned, as macOS and Windows already do: importing PyMuPDF 2.0 starts native
-                # threads (ONNX Runtime's among them), and a worker forked while they run can hang
-                # on a lock one of them held (Linux forks by default before Python 3.14)
+                # spawned, as macOS and Windows already do: a worker forked while native threads
+                # run (ONNX Runtime's) can hang on a lock one of them held (Linux forks by
+                # default before Python 3.14)
                 spawn = get_context("spawn")
                 pending = list(inputs)
                 while pending:

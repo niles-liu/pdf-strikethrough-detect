@@ -10,9 +10,9 @@ import warnings
 from unittest import mock
 
 import numpy as np
-import pymupdf
 import pytest
 from PIL import Image
+from _pdfgen import Doc
 
 import pdf_strikethrough as st
 from pdf_strikethrough.ocr import rapidocr_backend
@@ -70,7 +70,7 @@ def test_the_other_frames_are_still_read():
 
 
 def test_a_scanned_pdf_page_rapidocr_cannot_read_is_skipped():
-    doc = pymupdf.open()
+    doc = Doc()
     for w, h in (STRIP, (400, 200)):
         page = doc.new_page(width=w * 72 / 200, height=h * 72 / 200)   # 200 dpi, as rendered
         page.insert_image(page.rect, stream=_png((w, h)))
@@ -139,7 +139,7 @@ def test_any_other_shape_is_read(size):
 
 
 def test_a_scanned_pdf_page_this_tall_is_skipped_unread():
-    doc = pymupdf.open()
+    doc = Doc()
     for w, h in (TALL, (400, 200)):
         page = doc.new_page(width=w * 72 / 200, height=h * 72 / 200)   # 200 dpi, as rendered
         page.insert_image(page.rect, stream=_png((w, h)))

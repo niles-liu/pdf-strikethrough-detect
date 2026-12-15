@@ -13,7 +13,7 @@ STRIKE_BAND_HI_LEVEL for a level stroke), so an underline drawn at or under the 
 overline or rule above the letters are not strikes, in every font. A word whose character origins
 are missing, on more than one baseline, or at odds with its box uses the box-share band instead
 (see :func:`_through_text`). The struck characters are the ones the strike crosses through their
-own bands, read from MuPDF's per-character boxes and origins, so a fraction bar does not strike the
+own bands, read from the per-character boxes and origins, so a fraction bar does not strike the
 small numerator or denominator a word joins to a full-size character, nor a radical's bar its
 radicand (see :func:`_fits`); a word is a FULL strike only when every character is struck. A line
 behind the box a text is set on (a plot's gridline under its legend) is not a strike either (see
@@ -338,8 +338,8 @@ def _merged_intervals(wx0, wx1, ivals):
     return merged, tot
 
 
-# PyMuPDF's word-split characters for get_text("words") (JM_is_word_delimiter): controls, space,
-# no-break space and the bidi embedding marks. A thin or narrow no-break space does not split.
+# The characters that split get_text("words")'s words, as measured on PyMuPDF's output: controls,
+# space, no-break space and the bidi embedding marks. A thin or narrow no-break space does not split.
 _WORD_DELIMITERS = frozenset(map(chr, [*range(33), 0xA0, *range(0x202A, 0x202F)]))
 
 
@@ -524,18 +524,18 @@ def _attaches(c):
     return cat[0] == "M" or cat == "Cf"
 
 
-def _char_em(ch, asc, desc, c, s, k, small):
+def _char_em(ch, asc, desc, c, s, k):
     """The em one character's glyph is drawn at, its vertical scale: its box height over the
     box's height in ems. PyMuPDF makes the box ascender minus descender ems tall, or exactly 1 em
-    when that is under 1 (LaTeX's Type1 fonts), when the ascender is about 0, or with small glyph
-    heights on (``small``). The span's ``size`` is not this em when text is stretched (``Tz``, a
+    when that is under 1 (LaTeX's Type1 fonts) or when the ascender is about 0, and the text
+    layer does the same. The span's ``size`` is not this em when text is stretched (``Tz``, a
     text matrix scaled unevenly). ``c`` and ``s`` are the absolute cosine and sine of the line's
     direction, ``k`` is c*c - s*s."""
     b = ch["bbox"]
     # the glyph box's own height, undoing its axis-aligned box's growth on a sloped line
     h = (b[3] - b[1]) if not s else ((b[3] - b[1]) * c - (b[2] - b[0]) * s) / k
     span = asc - desc
-    if small or asc < 1e-3 or span + 1.2e-7 < 1:      # PyMuPDF's own test, FLT_EPSILON included
+    if asc < 1e-3 or span + 1.2e-7 < 1:      # PyMuPDF's own test, FLT_EPSILON included
         span = 1.0
     return h / span
 
@@ -557,10 +557,9 @@ def _word_baseline(chars, cx, dx, dy):
     if c * c - s * s < 0.25:                 # steeper than about 35 degrees: no baseline to use
         return None
     slope, k = dy / dx, c * c - s * s
-    small = _backend.small_glyph_heights()
     ems, chs = [], []
     for ch, asc, desc, *_ in chars:
-        em = _char_em(ch, asc, desc, c, s, k, small)
+        em = _char_em(ch, asc, desc, c, s, k)
         if em > 0 and not _attaches(ch["c"]):
             ems.append(em)
             chs.append(ch)
@@ -591,7 +590,7 @@ def _char_band(char, dx, dy):
     if c * c - s * s < 0.25:
         return None
     slope, k = dy / dx, c * c - s * s
-    em = _char_em(ch, asc, desc, c, s, k, _backend.small_glyph_heights())
+    em = _char_em(ch, asc, desc, c, s, k)
     if not (em > 0 and math.isfinite(em)):
         return None
     b, (ox, oy) = ch["bbox"], ch["origin"]
@@ -1048,7 +1047,7 @@ def _radicands(txt, boxes):
 def _stroke_span(word, txt, boxes, bands, exact, mid, roots=None):
     """``(span, cov)`` for the stroke pieces in `mid` (:data:`_Piece`, already through the word's
     text): `span` as :func:`_struck_span` gives it for `txt` (the word's text without overlays)
-    from its character `boxes` and `bands` (`exact` when MuPDF's, not an even split), `cov` the
+    from its character `boxes` and `bands` (`exact` when read per character, not an even split), `cov` the
     share of the word's width the strokes cover. A character is struck by the pieces that
     :func:`_fits` it, except a radical sign (RADICALS): struck when the strokes cross it and its
     radicand, the character after it in `roots` (:func:`_radicands`), is struck."""
@@ -1416,16 +1415,14 @@ def page_strikes(page, page_index, method="vector", *, _words=None, _garbled=Non
 def native_doc_strikes(doc, method="vector", _kept=None):
     """Struck-word records across every page of a document ``open_pdf`` opened, page by page, each
     page top to bottom then left to right. See :func:`page_strikes` for the `method` options.
-    Raises InvalidPdfError when the damaged file is repaired as its pages are read and the page
-    count changes. `_kept`: pages already read, by page (``detect._classify``), taken over here."""
-    from .detect import _check_page_count, _page      # detect imports this module
+    `_kept`: pages already read, by page (``detect._classify``), taken over here."""
+    from .detect import _page      # detect imports this module
     check_method(method)
     doc = _backend.public_doc(doc)
-    out, count = [], doc.page_count
-    for pno in range(count):
-        page = _page(doc, pno, count, kept=_kept)
+    out = []
+    for pno in range(doc.page_count):
+        page = _page(doc, pno, kept=_kept)
         out.extend(page_strikes(page, pno, method, _words=page.words()))
-    _check_page_count(doc, count)
     return out
 
 

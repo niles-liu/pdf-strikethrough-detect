@@ -8,13 +8,13 @@ single line across the live word between them, whose glyphs give it ink on both 
 and, in letters such as "a" or "&", ink at the line's own height.
 
 Two kinds of raster: hand-drawn glyph blocks with StrikeNet replaced by a lookup on each word's
-box (the rule alone), and Helvetica rows rendered by PyMuPDF with the shipped StrikeNet.
+box (the rule alone), and Helvetica rows rendered by PDFium with the shipped StrikeNet.
 """
 import json
 
 import numpy as np
-import pymupdf
 import pytest
+from _pdfgen import Doc, GRAY
 from pdf_strikethrough import __main__ as cli
 from pdf_strikethrough import cnn, detect
 from pdf_strikethrough.ocr import Word
@@ -43,7 +43,7 @@ def _page(spec, confs=None):
 def _helvetica_row(texts, struck, size=10):
     """Helvetica words on one line at 200 dpi, each struck word through its own stroke at its
     x-height middle (as many documents strike: word by word, the spaces left clear)."""
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=400, height=80)
     page.insert_text((20, 45), " ".join(texts), fontsize=size, fontname="helv")
     found = page.get_text("words")
@@ -52,7 +52,7 @@ def _helvetica_row(texts, struck, size=10):
         if s:
             y = w[1] + 0.62 * (w[3] - w[1])
             page.draw_line((w[0], y), (w[2], y), width=0.8)
-    pix = page.get_pixmap(dpi=DPI, colorspace=pymupdf.csGRAY)
+    pix = page.get_pixmap(dpi=DPI, colorspace=GRAY)
     gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width).copy()
     pw, ph = page.rect.width, page.rect.height
     words = [Word(w[4], (w[0] / pw, w[1] / ph, w[2] / pw, w[3] / ph), None) for w in found]

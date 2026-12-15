@@ -6,12 +6,14 @@ reproducibly we rasterize the born-digital pages into an image-only PDF: a genui
 *exact* strike set we already know from the native detector on the born-digital original. That known
 set is the ground truth; the scanned path (fed DI or RapidOCR word boxes) is scored against it.
 
-Rasterization is deterministic (fixed DPI, same pixmap), so a DI result captured once against the
+Rasterization is deterministic (fixed DPI, same render), so a DI result captured once against the
 image-only PDF stays aligned with a later rebuild of the same PDF.
 """
 from __future__ import annotations
 
-import pymupdf
+import io
+
+import pypdfium2 as pdfium
 
 import pdf_strikethrough as st
 
@@ -36,15 +38,21 @@ def build_scanned_pdf(orig_path, page_indices, dpi=SCAN_DPI):
     """Deterministically render ``page_indices`` of ``orig_path`` into an image-only PDF (no text
     layer, so every page classifies as ``scanned``). Page geometry is preserved, so page-fraction
     boxes from the born-digital original map 1:1 onto the rasterized pages."""
-    src = pymupdf.open(str(orig_path))
-    out = pymupdf.open()
+    src = pdfium.PdfDocument(str(orig_path))
+    out = pdfium.PdfDocument.new()
     try:
         for pno in page_indices:
             page = src[pno]
-            pix = page.get_pixmap(dpi=dpi)
-            npage = out.new_page(width=page.rect.width, height=page.rect.height)
-            npage.insert_image(npage.rect, stream=pix.tobytes("png"))
-        return out.tobytes()
+            width, height = page.get_size()
+            npage = out.new_page(width, height)
+            image = pdfium.PdfImage.new(out)
+            image.set_bitmap(page.render(scale=dpi / 72))
+            image.set_matrix(pdfium.PdfMatrix().scale(width, height))
+            npage.insert_obj(image)
+            npage.gen_content()
+        buf = io.BytesIO()
+        out.save(buf)
+        return buf.getvalue()
     finally:
         src.close()
         out.close()

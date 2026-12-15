@@ -245,6 +245,13 @@ ocr = st.rapidocr_backend(params={"Rec.lang_type": LangRec.KOREAN,
                                   "Rec.model_type": ModelType.MOBILE})
 ```
 
+Renders (`render_page_gray`, overlays, and the pages OCR reads) draw a font a PDF does not embed
+with PDFium's built-in fonts, so they do not depend on the fonts the system has; a Chinese,
+Japanese or Korean font is drawn with the system's. The built-in fonts cover Latin text only, so
+text in another script in such a font, Cyrillic or Greek for example, can be missing from a render.
+Importing the package sets this for the whole process: other code in it that draws PDFs with
+pypdfium2 gets the same fonts.
+
 A [failing-page report](https://github.com/niles-liu/pdf-strikethrough-detect/issues/new?template=failing-page.md)
 with `--dump-crops` output is the fastest way to get a case fixed.
 

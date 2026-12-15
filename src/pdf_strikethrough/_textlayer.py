@@ -1,5 +1,5 @@
-"""A page's text read with PDFium (pypdfium2), in the shapes the package reads from PyMuPDF:
-words, the rawdict and the dict, as :class:`_backend.Page` hands them on.
+"""A page's text read with PDFium (pypdfium2), in PyMuPDF's shapes: words, the rawdict and the
+dict, as :class:`_backend.Page` hands them on.
 
 Every rule here was measured on PyMuPDF's output (MuPDF, the C library under it, with PyMuPDF's
 own corrections) with synthetic pages, and checked on the public corpus: that output is the
@@ -20,8 +20,10 @@ XObjects in place) orders them, its characters keeping PDFium's order within it.
   (the same codes at nearly the same place: the overlay mark after a narrow letter, say); MuPDF
   keeps that too. Each one on the page itself (not in a form XObject: a known difference) is read
   on a page of its own, where nothing comes before it, then put back.
-- Text: UTF-16 surrogate pairs are joined into one character; PDFium's mark for a hyphen it joins
-  across a line break (U+0002, or U+FFFE in its page text) reads as '-'. PDFium reads a ToUnicode
+- Text: each character's own code (``FPDFText_GetUnicode``: the page text PDFium hands back whole
+  leaves some characters out, U+0093 and U+0094 among them, and every later one would be out of
+  step). UTF-16 surrogate pairs are joined into one character; PDFium's mark for a hyphen it joins
+  across a line break (U+0002; U+FFFE in its page text) reads as '-'. PDFium reads a ToUnicode
   soft hyphen (U+00AD) as '-' too, where MuPDF keeps it: a known difference.
 - Box: the em box, ``[0, advance] x [descender, ascender]`` times the font size, through the
   character's matrix at its origin, then its bounds. When ascender - descender is under 1 (a
@@ -50,8 +52,11 @@ Lines and words. Each character is decided against the one before it, in ems of 
 (font size times ``sqrt(|det|)`` of its matrix). Its offset from the previous character's pen end
 (origin plus advance) along the line's direction is ``along``, across it ``perp``. A new line starts
 when its direction is off the line's first character's by more than about 2.56 degrees (dot
-product under :data:`SAME_DIR`), or ``|perp|`` or ``|along|`` exceeds :data:`LINE_JUMP`; otherwise a
-word break comes where ``along`` exceeds :data:`SPACE_GAP`. Lines are never rejoined: text that
+product under :data:`SAME_DIR`), or ``|perp|`` or ``|along|`` reaches :data:`LINE_JUMP`; otherwise a
+word break comes where ``along`` reaches :data:`SPACE_GAP` after a character that takes one
+(:func:`_spaced`: below U+0900, or U+2000 to U+20CF but U+200F). After any other (Devanagari on,
+the math operators, CJK) MuPDF adds no word space, so a gap joins the word until it is a new line;
+how far off the line the next character sits plays no part. Lines are never rejoined: text that
 resumes an earlier line after another one starts a new line. A word is a run of characters between
 delimiters (:data:`WORD_DELIMITERS`) or breaks, within one line.
 """
@@ -66,14 +71,22 @@ import unicodedata
 import pypdfium2 as pdfium
 import pypdfium2.raw as R
 
-SPACE_GAP = 0.15        # ems along the line past the previous pen end: a word break
-LINE_JUMP = 0.8         # ems off the line, or back or ahead along it: a new line
+SPACE_GAP = 0.15        # ems along the line past the previous pen end: from here, a word break
+LINE_JUMP = 0.8         # ems off the line, or back or ahead along it: from here, a new line
 SAME_DIR = 0.999        # cosine of the largest turn a line takes (about 2.56 degrees)
 DEFAULT_METRICS = (0.8, -0.2)   # MuPDF's ascender and descender for a font with none
 
-# PyMuPDF's word-split characters: controls, space, no-break space and the bidi embedding marks
-# (native._WORD_DELIMITERS; tests check the two agree).
+# The characters that split PyMuPDF's words: controls, space, no-break space and the bidi
+# embedding marks (native._WORD_DELIMITERS; tests check the two agree).
 WORD_DELIMITERS = frozenset(map(chr, [*range(33), 0xA0, *range(0x202A, 0x202F)]))
+
+
+def _spaced(c):
+    """Whether a gap after character `c` can break a word: MuPDF adds a word space after a
+    character below U+0900, or in U+2000 to U+20CF (general punctuation, super- and subscripts,
+    currency) but U+200F, and after no other."""
+    u = ord(c)
+    return u < 0x900 or (0x2000 <= u < 0x20D0 and u != 0x200F)
 
 
 def _f32(v):
@@ -306,9 +319,7 @@ class TextLayer:
         n = R.FPDFText_CountChars(tp)
         if n <= 0:
             return
-        buf = (ctypes.c_ushort * (n + 1))()
-        R.FPDFText_GetText(tp, 0, n, buf)
-        units = buf[:n]
+        units = [R.FPDFText_GetUnicode(tp, k) for k in range(n)]
         x, y = ctypes.c_double(), ctypes.c_double()
         m = R.FS_MATRIX()
         get_obj, get_key, get_origin = R.FPDFText_GetTextObject, _GET_OBJECT_ADDRESS, \
@@ -594,8 +605,8 @@ class TextLayer:
                 ox, oy = ch.origin[0] - prev.end[0], ch.origin[1] - prev.end[1]
                 along = ox * ldx + oy * ldy
                 perp = oy * ldx - ox * ldy
-                if abs(perp) <= LINE_JUMP * em and abs(along) <= LINE_JUMP * em:
-                    brk = along > SPACE_GAP * em
+                if abs(perp) < LINE_JUMP * em and abs(along) < LINE_JUMP * em:
+                    brk = along >= SPACE_GAP * em and _spaced(prev.c)
                 else:
                     line = None
             else:

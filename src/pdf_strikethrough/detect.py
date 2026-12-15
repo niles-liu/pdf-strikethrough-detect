@@ -21,9 +21,7 @@ import logging
 import numbers
 import operator
 import os
-import sys
 import time
-import traceback
 import warnings as _warnings
 
 from . import _backend, _pages, cnn, markdown as _md, native
@@ -68,12 +66,10 @@ class EncryptedPdfError(ValueError):
 
 
 class InvalidPdfError(ValueError):
-    """The source is not a PDF the package can read: MuPDF cannot open it, it opens as another
-    format (an image, say), or its page tree cannot be walked (a cycle, a malformed node, a /Count
-    above the file's object count). Raised before any page is detected, except when MuPDF repairs
-    a damaged file as it reads the pages and the page count changes: then it is raised as soon as
-    the change shows, before any page is detected if loading or classifying the pages shows it,
-    otherwise at the next page or after the last.
+    """The source is not a PDF the package can read: neither it nor a repair of it opens, it is
+    another kind of file (an image, say), or its page tree cannot be walked (a cycle, a /Kids
+    that is not an array, a catalog that cannot be read, a tree deeper or longer than the package
+    reads). Raised before any page is detected.
     A ValueError like the package's other input errors (since 0.15.0 no longer a
     ``pymupdf.FileDataError``, so not a RuntimeError)."""
 
@@ -114,99 +110,30 @@ def _enforce_limits(n_pages, mpix, max_pages, max_mpix, at_least=False):
         raise LimitExceededError("max_mpix", mpix, max_mpix, at_least)
 
 
-_PASSWORD_PDFIUM = "PDF is password-protected; save a decrypted copy before processing"
+_NEEDS_PASSWORD = "PDF is password-protected; save a decrypted copy before processing"
 
 
-def _raise_if_encrypted(doc):
-    """The single encryption gate for the whole package (open_pdf and detect_pdf both route
-    through it). Gates on ``is_encrypted``, which a successful ``doc.authenticate(password)``
-    resets to False. ``needs_pass`` stays True after authenticate(), so gating on it would fail the
-    recover-and-retry workflow the error message recommends."""
-    if getattr(doc, "is_encrypted", False):
-        raise EncryptedPdfError(
-            "PDF is password-protected; open it with pymupdf and call doc.authenticate(password) "
-            "(or save a decrypted copy) before processing")
-
-
-_IMAGE_FORMATS = ("Image", "TIFF", "BMP", "PNM", "PAM", "PSD", "JBIG2")   # MuPDF's, for a raster
-
-
-def _drop_frames(error, outer):
-    """Clear the frames of `error`'s traceback and of the errors it chains, up to `outer`, the
-    error the caller was handling when it called the package (``sys.exc_info()[1]`` on entry),
-    which is left alone. PyMuPDF's frames there hold the document, which on Windows keeps its
-    file locked, even once closed, for as long as the error is kept."""
-    seen = set()
-    while error is not None and error is not outer and id(error) not in seen:
-        seen.add(id(error))
-        traceback.clear_frames(error.__traceback__)
-        error = error.__cause__ or error.__context__
-
-
-def _claimed_pages(doc):
-    """The page count a PDF's page tree claims (the root /Count), or None."""
-    return _backend.doc(doc).claimed_pages()
-
-
-def _page_map_loaded(doc):
-    """Whether MuPDF built its page map when it loaded the first page (see
-    :meth:`_backend.Doc.page_map_loaded`)."""
-    return _backend.doc(doc).page_map_loaded()
-
-
-def _tree_pages(doc, found):
-    """What MuPDF, reading `found` pages, misses of a page tree it did not map (see
-    :meth:`_backend.Doc.tree_pages`)."""
-    return _backend.doc(doc).tree_pages(found)
-
-
-def _check_page_count(doc, count, repaired=False):
-    """Raise InvalidPdfError when MuPDF repaired `doc` after it held `count` pages and it no longer
-    holds them, or when it can no longer count them: MuPDF rebuilds a damaged file's
-    cross-reference table when it reads an object it cannot find, and the page tree it then reads
-    can hold other pages. A count that changed with no repair since is the caller's (a page added
-    from a progress callback), as before. `repaired` is whether MuPDF had repaired `doc` when it
-    held `count` pages: it repairs a file once, so it is needed only where the caller can change
-    the count."""
-    outer = sys.exc_info()[1]
-    doc = _backend.doc(doc)
-    try:
-        now = doc.page_count
-    except _TREE_ERRORS as e:
-        _drop_frames(e, outer)
-        raise InvalidPdfError(f"not a readable PDF: its page tree is broken ({e})") from e
-    if now != count and not repaired and doc.is_repaired:
-        raise InvalidPdfError(f"not a readable PDF: its page tree changed from {count} to {now} "
-                              "pages when MuPDF repaired the damaged file while reading it")
-
-
-def _page(doc, pno, count, repaired=False, kept=None):
-    """``doc[pno]`` as a backend Page, after :func:`_check_page_count`; the page `kept` holds for
-    `pno` instead (taken out of it), when it holds one (:func:`_classify`) that is still live (a
-    caller that adds, deletes or moves pages leaves none live: `kept` is emptied then)."""
-    _check_page_count(doc, count, repaired)
+def _page(doc, pno, kept=None):
+    """``doc[pno]`` as a backend Page; the page `kept` holds for `pno` instead (taken out of it),
+    when it holds one (:func:`_classify`)."""
     if kept and pno in kept:
-        page = kept.pop(pno)
-        if page.is_live():
-            return page
-        kept.clear()
+        return kept.pop(pno)
     return _backend.doc(doc)[pno]
 
 
 # What the classify pass's pages keep of their PDFium reads, in characters and paint operations
 # (Page.reads_held, about 500 bytes each): the pages the next pass would read again are kept for it
-# while their total stays within this, so it reads them once (about 120 MB). With MuPDF reading
-# the pages none are kept.
+# while their total stays within this, so it reads them once (about 120 MB).
 _KEEP_READS = 250_000
 
 
-def _classify(doc, page_indices, count, keep=lambda source: True):
+def _classify(doc, page_indices, keep=lambda source: True):
     """``({page: source}, kept)``: :func:`classify_page_source` of each of `page_indices`, and the
     backend pages it read whose source `keep` takes, by page, in page order while what they hold
     stays within _KEEP_READS (a page that would pass it is skipped), for :func:`_page`."""
     sources, kept, room = {}, {}, _KEEP_READS
     for p in page_indices:
-        page = _page(doc, p, count)
+        page = _page(doc, p)
         sources[p] = classify_page_source(page)
         held = page.reads_held()
         if 0 < held <= room and keep(sources[p]):
@@ -214,150 +141,35 @@ def _classify(doc, page_indices, count, keep=lambda source: True):
     return sources, kept
 
 
-_TREE_ERRORS = _backend.TREE_ERRORS
-
-
-def _settle_page_count(doc):
-    """Load the first page, so ``page_count`` is the number of pages the page tree holds. MuPDF
-    takes a PDF's page count from its page tree's /Count until the first page load walks the
-    tree, then counts the pages it found; a /Count past the end of the file makes ``page_count``
-    itself raise (InvalidPdfError here).
-
-    MuPDF also rewrites the /Count in memory then, so the first call on a document reads the claim
-    beforehand and keeps detect_pdf's warnings on the document when fewer pages are found (a
-    document its caller loaded a page of first has lost the claim and gets no such warning), with
-    the count found, so the warnings are dropped once the caller adds or deletes pages. On a tree
-    MuPDF did not map it also walks the tree itself (:func:`_tree_pages`) and warns when it holds
-    pages MuPDF does not read (a /Count in it too low) or names objects that are not in the file;
-    a walk that sets off a repair raises InvalidPdfError when the count changes, and otherwise
-    walks the repaired file again. A first page that does not load is left to _walk_page_tree, an
-    error only where page 0 is processed, unless the failed load leaves MuPDF counting no page."""
-    outer = sys.exc_info()[1]
-    doc = _backend.doc(doc)
-    first = doc.note is None
-    if doc.opened_by_pdfium:     # PDFium and pypdf opened it: the page tree is settled already
-        if first:
-            doc.note = (doc.page_count, doc.tree_notes)
-        return
-    claimed = _claimed_pages(doc) if first else None
-    try:
-        if doc.page_count:
-            try:
-                doc.load_page(0)
-            except _TREE_ERRORS:
-                if not doc.page_count:     # the failed load left no page to read
-                    raise
-        found = doc.page_count
-    except _TREE_ERRORS as e:
-        _drop_frames(e, outer)
-        raise InvalidPdfError(f"not a readable PDF: its page tree is broken ({e})") from e
-    if first:
-        repaired = doc.is_repaired
-        held = _tree_pages(doc, found)
-        if doc.is_repaired != repaired:     # the walk set off a repair:
-            _check_page_count(doc, found)   # an error if the count changed, else walk the
-            held = _tree_pages(doc, found)  # repaired file (MuPDF repairs a file once)
-        lost, exact, blank, named = held or (0, True, [], False)
-        notes, least, more = [], "" if exact else "at least ", "" if exact else " or more"
-        if lost:
-            reads = "none" if found == 0 else f"only {found}"
-            notes.append(f"the PDF's page tree holds {least}{found + lost} "
-                         f"page{'s' * (found + lost != 1)}, but MuPDF reads {reads}; strikes on "
-                         f"the {lost}{more} page{'s' * (lost != 1 or bool(more))} it does not "
-                         f"read are not reported")
-        elif claimed is not None and claimed > found:
-            read = ("no page was read" if found == 0 else
-                    "only that page was read" if found == 1 else "only those pages were read")
-            notes.append(f"the PDF says it has {claimed} pages but its page tree holds {found}; "
-                         f"{read}, so strikes on the missing pages are not reported")
-        if named:
-            shown = ", ".join(str(p) for p in blank[:10]) + (f" (+{len(blank) - 10} more)"
-                                                              if len(blank) > 10 else "")
-            notes.append(f"page {shown} of the PDF's page tree names no object in the file and "
-                         f"is read as a blank page" if len(blank) == 1 else
-                         f"pages {shown} of the PDF's page tree name no object in the file and "
-                         f"are read as blank pages")
-        elif blank:
-            notes.append("an entry of the PDF's page tree names no object in the file; MuPDF "
-                         "reads it as a blank page" if len(blank) == 1 else
-                         f"{len(blank)} entries of the PDF's page tree name no object in the "
-                         f"file; MuPDF reads each as a blank page")
-        doc.note = (found, tuple(notes))
-
-
 def _page_tree_notes(doc):
-    """The warnings _settle_page_count kept on `doc` for its page tree, or () (also once the caller
-    has added or deleted pages)."""
-    doc = _backend.doc(doc)
-    found, notes = doc.note or (None, ())
-    return notes if doc.page_count == found else ()
+    """The warnings the document's page tree gives, or () (``_document.notes``)."""
+    return _backend.doc(doc).tree_notes
 
 
-def _walk_page_tree(doc, page_indices=None):
-    """Load each page of `page_indices` (default: every page) once, so a page tree MuPDF cannot
-    walk raises InvalidPdfError here, before any page is detected, instead of a bare IndexError
-    or MuPDF error partway through, as it does when the page count changes as they load
-    (:func:`_check_page_count`). Call _settle_page_count first."""
-    outer = sys.exc_info()[1]
-    doc = _backend.doc(doc)
-    count = doc.page_count
-    try:
-        for pno in range(count) if page_indices is None else page_indices:
-            if 0 <= pno < doc.page_count:      # one out of range is the caller's IndexError
-                doc.load_page(pno)
-    except _TREE_ERRORS as e:
-        _drop_frames(e, outer)
-        raise InvalidPdfError(f"not a readable PDF: its page tree is broken ({e})") from e
-    _check_page_count(doc, count)
-
-
-def _open_doc(source, walk=True):
+def _open_doc(source):
     """Open `source` (path, bytes, an open binary file, or a Document ``open_pdf`` opened) as a
-    backend :class:`_backend.Doc`, applying the encryption gate, settling the page count and, with
-    `walk`, loading every page (detect_pdf loads only the pages it will process). Returns ``(doc,
-    owned)``: `owned` is True when we opened it and the caller must close it. A source we open
-    must be a PDF (InvalidPdfError otherwise); a document the caller opened is used as it is; a
-    PyMuPDF document is a TypeError. On EncryptedPdfError or InvalidPdfError a doc WE opened is
-    closed before raising, so no handle leaks (which would lock the file on Windows)."""
-    outer = sys.exc_info()[1]
+    backend :class:`_backend.Doc`. Returns ``(doc, owned)``: `owned` is True when we opened it and
+    the caller must close it. A source we open must be a readable PDF (InvalidPdfError otherwise)
+    that needs no password to open (EncryptedPdfError); a document the caller opened is used as it
+    is; a PyMuPDF document is a TypeError."""
     if isinstance(source, (_backend.Doc, _pages.Document)):    # the package's own (CLI, open_pdf)
-        doc, owned = _backend.doc(source), False
+        doc = _backend.doc(source)
         if doc.is_closed:
             raise ValueError("document closed")
-    elif (refused := _backend.pymupdf_document_error(source)) is not None:
+        return doc, False
+    if (refused := _backend.pymupdf_document_error(source)) is not None:
         raise refused
-    else:
-        try:
-            doc = _backend.open_source(source)
-        except _backend.FileDataError as e:               # EmptyFileError too
-            _drop_frames(e, outer)
-            raise InvalidPdfError(f"not a readable PDF: MuPDF cannot open it ({e})") from e
-        except _backend.Unreadable as e:                  # PDFium (DOCUMENT_LIBRARY) from here
-            _drop_frames(e, outer)
-            if e.image:
-                raise InvalidPdfError(f"not a PDF: it reads as an image ({e.image}); for an "
-                                      "image use detect_image_file") from e
-            raise InvalidPdfError(f"not a readable PDF: it cannot be opened ({e})") from e
-        except _backend.BrokenTree as e:
-            _drop_frames(e, outer)
-            raise InvalidPdfError(f"not a readable PDF: its page tree is broken ({e})") from e
-        except _backend.NeedsPassword:
-            raise EncryptedPdfError(_PASSWORD_PDFIUM) from None
-        owned = True
     try:
-        if owned and not doc.is_pdf:       # MuPDF opens image bytes as an image, even as "pdf"
-            fmt = doc.format or "another format"
-            hint = "; for an image use detect_image_file" if fmt in _IMAGE_FORMATS else ""
-            raise InvalidPdfError(f"not a PDF: MuPDF reads it as {fmt}{hint}")
-        _raise_if_encrypted(doc)
-        _settle_page_count(doc)
-        if walk:
-            _walk_page_tree(doc)
-    except (EncryptedPdfError, InvalidPdfError):
-        if owned:
-            doc.close()
-        raise
-    return doc, owned
+        return _backend.open_source(source), True
+    except _backend.Unreadable as e:
+        if e.image:
+            raise InvalidPdfError(f"not a PDF: it reads as an image ({e.image}); for an "
+                                  "image use detect_image_file") from e
+        raise InvalidPdfError(f"not a readable PDF: it cannot be opened ({e})") from e
+    except _backend.BrokenTree as e:
+        raise InvalidPdfError(f"not a readable PDF: its page tree is broken ({e})") from e
+    except _backend.NeedsPassword:
+        raise EncryptedPdfError(_NEEDS_PASSWORD) from None
 
 
 def _image_coverage(page, grid=64):
@@ -455,7 +267,8 @@ def _working_dpi(width_in, height_in, requested_dpi):
 
 def _render_mpix(page, dpi):
     """Megapixels of the raster detect_pdf renders scanned `page` to when asked for `dpi`: at the
-    resolution _working_dpi gives, rounded as the page loop rounds it, with MuPDF's pixel bounds."""
+    resolution _working_dpi gives, rounded as the page loop rounds it, in the pixel size the page
+    renders to (MuPDF's, as measured on PyMuPDF's output)."""
     page = _backend.page(page)
     R = page.rect
     zoom = int(round(_working_dpi(R.width / 72.0, R.height / 72.0, dpi)[0])) / 72
@@ -1380,10 +1193,9 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
 
     Args:
         source: path, bytes, an open binary file (read once, from its current position), or a
-            Document ``open_pdf`` opened (left open). Encrypted PDFs raise EncryptedPdfError; a file that is not a
-            readable PDF, or whose page tree MuPDF cannot walk, raises InvalidPdfError before any
-            page is detected, and one whose page count changes as MuPDF repairs it raises it too,
-            possibly after some pages are detected.
+            Document ``open_pdf`` opened (left open). A PDF that needs a password to open raises
+            EncryptedPdfError; a file that is not a readable PDF, or whose page tree cannot be
+            walked, raises InvalidPdfError before any page is detected.
         ocr: an OCR backend ``(image_ndarray) -> list[Word]`` (see ``pdf_strikethrough.ocr``).
             Required only if the document has scanned pages and `di_result` is not given.
         scan_config: ``ScanConfig`` for the scanned classifier. Default: Azure-DI calibration
@@ -1453,11 +1265,11 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
          ``pdf_strikethrough.types.DetectResult``.
     Each word record: page, text, chars, char_span, partial, bbox_frac, tier, verdict, final
     (+ cnn_prob / cnn_agrees on scanned records). ``clean_text`` is assembled from the word
-    records (not by stripping the markdown), so the two always agree. A PDF that MuPDF had to
-    repair, to open it or as it read the pages, carries a warning: its text or drawings may be
-    incomplete. So does one whose page tree holds fewer pages than it says, or pages MuPDF does
-    not read (a /Count in the tree too low): ``page_count`` is the pages read. A page the tree
-    names that is not in the file is read as a blank page, with a warning.
+    records (not by stripping the markdown), so the two always agree. A PDF that had to be
+    repaired to open it carries a warning: its text or drawings may be incomplete. So does one
+    whose page tree holds fewer pages than it says: ``page_count`` is the pages its page tree
+    holds, all of which are read. A page the tree names that is not in the file is read as a
+    blank page, with a warning.
     """
     tel = _Telemetry() if telemetry else None
     method = _resolve_native_method(method, native_method)
@@ -1473,17 +1285,14 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
                          "for scanned pages, with a different calibration)")
     wbp = _normalize_words_by_page(words_by_page)
     di_pages = _di_pages(di_result)
-    doc, close = _open_doc(source, walk=False)
+    doc, close = _open_doc(source)
     try:
         page_indices = _normalize_pages(pages, doc.page_count)
         _enforce_limits(len(page_indices), None, max_pages, None)
-        _walk_page_tree(doc, page_indices)
-        count = doc.page_count  # a damaged file's page count can change as its pages are read
         if wbp is not None:
             _check_words_by_page(wbp, doc.page_count)
         # the loop reads the native pages again (a scanned one only when no words cover it)
-        sources, kept = _classify(doc, page_indices, count, keep=lambda s: s == "native")
-        _check_page_count(doc, count)
+        sources, kept = _classify(doc, page_indices, keep=lambda s: s == "native")
         if max_mpix is not None:
             mpix = sum(_render_mpix(doc[p], dpi) for p in page_indices if sources[p] == "scanned")
             _enforce_limits(0, mpix, None, max_mpix)
@@ -1498,17 +1307,15 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
         for note in _page_tree_notes(doc):
             _warnings.warn(note, stacklevel=2)
             warns.append(note)
-        repaired = doc.is_repaired
-        if repaired:
-            who = "was repaired" if doc.opened_by_pdfium else "MuPDF repaired it"
-            msg = (f"the PDF is damaged and {who} to open it; text or drawings may be "
+        if doc.is_repaired:
+            msg = ("the PDF is damaged and was repaired to open it; text or drawings may be "
                    "missing, so a page with no strikes found is not proof that it has none")
             _warnings.warn(msg, stacklevel=2)
             warns.append(msg)
         page_md, page_clean, passages, garbled, pw = [], [], [], [], []
         total = len(page_indices)
         for done, pno in enumerate(page_indices, start=1):
-            page = _page(doc, pno, count, repaired, kept)  # a progress callback can add pages
+            page = _page(doc, pno, kept)
             recs, seq, garb = [], [], []
             # on native pages, the detectors that read U+0336 overlays ('vector', 'both') also
             # drop from clean_text the overlaid characters a record's one span leaves out
@@ -1651,13 +1458,6 @@ def detect_pdf(source, ocr=None, scan_config=None, dpi=RENDER_DPI, di_result=Non
             if progress is not None:
                 progress(done, total, pno)
 
-        _check_page_count(doc, count, repaired)  # a repair as the last page was detected
-        if not repaired and doc.is_repaired:
-            msg = ("the PDF is damaged and MuPDF repaired it as it read the pages; text or "
-                   "drawings may be missing, so a page with no strikes found is not proof that it "
-                   "has none")
-            _warnings.warn(msg, stacklevel=2)
-            warns.append(msg)
         if garbled:
             _warn_garbled(garbled, on_garbled, include_markdown)
         if isinstance(source, (str, os.PathLike)):

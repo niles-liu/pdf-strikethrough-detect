@@ -2,7 +2,6 @@
 and placement, its gray conversion, and what a render draws (annotations, hidden optional
 content), measured against PyMuPDF and pinned here on PDFs written byte by byte."""
 import numpy as np
-import pymupdf
 import pytest
 from test_textlayer import _Pdf
 
@@ -20,22 +19,9 @@ def _page(content=BAR, page_extra="", media="[0 0 612 792]", annots=""):
 
 
 @pytest.fixture
-def both():
-    """``(mupdf page, pdfium page)`` of a PDF, both read through the backend."""
-    def pages(data):
-        mu = _backend.Page(pymupdf.open(stream=data, filetype="pdf")[0])
-        pd = _backend.Page(pymupdf.open(stream=data, filetype="pdf")[0])
-        return mu, pd
-    return pages
-
-
-def _through(page, lib, fn, *args):
-    old = _backend.GRAPHICS_LIBRARY
-    _backend.GRAPHICS_LIBRARY = lib
-    try:
-        return getattr(page, fn)(*args)
-    finally:
-        _backend.GRAPHICS_LIBRARY = old
+def pdfium():
+    """Open a PDF's first page with the backend reading it through PDFium and pypdf."""
+    return lambda data: _backend.open_source(data)[0]
 
 
 def _ink(a):
@@ -52,23 +38,34 @@ def _ink(a):
     ("[32 -6.755 1104.8 583.681]", 90, 250, (2051, 3725)),
     ("[0 0 595.28 841.89]", 0, 119, (984, 1392)),
 ])
-def test_pixmap_size_is_mupdfs(both, box, rotate, dpi, size):
+def test_pixmap_size_is_mupdfs(pdfium, box, rotate, dpi, size):
     data = _page(page_extra=f"/CropBox {box} /Rotate {rotate}", media="[-100 -100 1400 1700]")
-    mu, pd = both(data)
-    assert _through(mu, "mupdf", "pixmap_size", dpi / 72) == size
-    assert _through(pd, "pdfium", "pixmap_size", dpi / 72) == size
+    assert pdfium(data).pixmap_size(dpi / 72) == size
 
 
-@pytest.mark.parametrize("rotate", [0, 90, 180, 270])
-@pytest.mark.parametrize("box", ["[0 0 612 792]", "[13 22 600 781]", "[-50 100 500 700]"])
-def test_render_places_the_page_as_mupdf_does(both, rotate, box):
-    data = _page(page_extra=f"/CropBox {box} /Rotate {rotate}", media="[-100 -100 900 900]")
-    mu, pd = both(data)
+# MuPDF's render at 72 dpi of the bar on each page: its size and the bar's inked box (at 144 dpi,
+# both doubled)
+@pytest.mark.parametrize("box, rotate, size, ink", [
+    ("[0 0 612 792]", 0, (792, 612), (100, 172, 300, 192)),
+    ("[13 22 600 781]", 0, (759, 587), (87, 161, 287, 181)),
+    ("[-50 100 500 700]", 0, (600, 550), (150, 80, 350, 100)),
+    ("[0 0 612 792]", 90, (612, 792), (600, 100, 620, 300)),
+    ("[13 22 600 781]", 90, (587, 759), (578, 87, 598, 287)),
+    ("[-50 100 500 700]", 90, (550, 600), (500, 150, 520, 350)),
+    ("[0 0 612 792]", 180, (792, 612), (312, 600, 512, 620)),
+    ("[13 22 600 781]", 180, (759, 587), (300, 578, 500, 598)),
+    ("[-50 100 500 700]", 180, (600, 550), (200, 500, 400, 520)),
+    ("[0 0 612 792]", 270, (612, 792), (172, 312, 192, 512)),
+    ("[13 22 600 781]", 270, (587, 759), (161, 300, 181, 500)),
+    ("[-50 100 500 700]", 270, (550, 600), (80, 200, 100, 400)),
+])
+def test_render_places_the_page_as_mupdf_does(pdfium, box, rotate, size, ink):
+    page = pdfium(_page(page_extra=f"/CropBox {box} /Rotate {rotate}", media="[-100 -100 900 900]"))
     for dpi, gray in ((72, True), (144, False)):      # the bar's edges on whole pixels
-        want = _through(mu, "mupdf", "render", dpi, gray)
-        got = _through(pd, "pdfium", "render", dpi, gray)
-        assert got.shape == want.shape and got.dtype == np.uint8
-        assert _ink(got) == _ink(want)
+        k = dpi // 72
+        got = page.render(dpi, gray)
+        assert got.shape == tuple(k * v for v in size) + (() if gray else (3,))
+        assert got.dtype == np.uint8 and _ink(got) == tuple(k * v for v in ink)
 
 
 def test_gray_rule():
@@ -84,7 +81,7 @@ def test_gray_keeps_gray_pixels():
     assert (_graphics._gray(rgb)[0] == v).all()
 
 
-def test_an_image_drawn_pixel_for_pixel_renders_as_mupdf_does(both):
+def test_an_image_drawn_pixel_for_pixel_renders_as_mupdf_does(pdfium):
     rng = np.random.default_rng(5)
     px = rng.integers(0, 256, (40, 60, 3), dtype=np.uint8)
     px[:20] = px[:20, :, :1]                    # top half gray, bottom half colored
@@ -93,15 +90,18 @@ def test_an_image_drawn_pixel_for_pixel_renders_as_mupdf_does(both):
                   f"/BitsPerComponent 8 /Length {px.size} >>\nstream\n".encode()
                   + px.tobytes() + b"\nendstream")
     data = pdf.build(["q 60 0 0 40 0 752 cm /Im0 Do Q"], xobjects=f"/Im0 {img} 0 R")
-    mu, pd = both(data)
-    assert (_through(pd, "pdfium", "render", 72, False)
-            == _through(mu, "mupdf", "render", 72, False)).all()
-    got = _through(pd, "pdfium", "render", 72, True).astype(int)
-    want = _through(mu, "mupdf", "render", 72, True).astype(int)
-    assert (got[:20] == want[:20]).all() and np.abs(got - want).max() <= 1
+    page = pdfium(data)
+    # MuPDF draws the image's pixels as they are, on white; in gray, the gray half as it is and
+    # the rest within one level of `_gray` (its color management's tables)
+    want = np.full((792, 612, 3), 255, np.uint8)
+    want[:40, :60] = px
+    assert (page.render(72, False) == want).all()
+    got = page.render(72, True).astype(int)
+    assert (got[:20, :60] == px[:20, :, 0]).all() and (got[40:] == 255).all()
+    assert np.abs(got[:40, :60] - _graphics._gray(px).astype(int)).max() <= 1
 
 
-def test_render_draws_annotations_as_mupdf_paints_them(both):
+def test_render_draws_annotations_as_mupdf_paints_them(pdfium):
     pdf = _Pdf()
     ap = pdf.stream("0 g 0 0 100 10 re f", "/Type /XObject /Subtype /Form /BBox [0 0 100 10] ")
     square = pdf.add(f"<< /Type /Annot /Subtype /Square /Rect [300 300 400 310] /F 4 "
@@ -111,25 +111,17 @@ def test_render_draws_annotations_as_mupdf_paints_them(both):
                    f"/AP << /N {ap2} 0 R >> >>")
     data = pdf.build([("", f"/Annots [{square} 0 R {link} 0 R] /Rotate 90 "
                        "/CropBox [20 30 600 780]")])
-    mu, pd = both(data)
-    want = _through(mu, "mupdf", "render", 72, True)
-    got = _through(pd, "pdfium", "render", 72, True)
-    assert _ink(want) is not None and _ink(got) == _ink(want)     # the square only
+    assert _ink(pdfium(data).render(72, True)) == (270, 280, 280, 380)    # the square only (MuPDF)
 
 
-def test_render_leaves_hidden_optional_content_out(both):
+def test_render_leaves_hidden_optional_content_out(pdfium):
     from test_optional_content import TWO, _Layered
     data = _Layered().build(TWO)                     # G0 off: the bar at 700 hidden
-    mu, pd = both(data)
-    want = _through(mu, "mupdf", "render", 72, True)
-    got = _through(pd, "pdfium", "render", 72, True)
+    got = pdfium(data).render(72, True)
     rows = [792 - y - 1 for y in (700, 650, 600)]
     assert [bool(got[r, 150] < 128) for r in rows] == [False, True, True]
-    assert [bool(want[r, 150] < 128) for r in rows] == [False, True, True]
 
 
-def test_a_crop_box_with_no_area_falls_back_to_the_media_box(both):
+def test_a_crop_box_with_no_area_falls_back_to_the_media_box(pdfium):
     data = _page(page_extra="/CropBox [100 100 100 300]")
-    mu, pd = both(data)
-    assert _through(pd, "pdfium", "render", 72, True).shape == (792, 612)
-    assert _through(mu, "mupdf", "render", 72, True).shape == (792, 612)
+    assert pdfium(data).render(72, True).shape == (792, 612)

@@ -1,8 +1,6 @@
 """A page's StrikeOut annotations (`_annots`, read with pypdf) and its geometry
-(`_graphics.frame`, `page_rect`, `to_frame`) as `_backend.Page` gives them with
-GRAPHICS_LIBRARY "pdfium": PyMuPDF's values, measured on synthetic pages, pinned here on small
-PDFs written byte by byte."""
-import pymupdf
+(`_graphics.frame`, `page_rect`, `to_frame`) as `_backend.Page` gives them: PyMuPDF's values,
+measured on synthetic pages, pinned here on small PDFs written byte by byte."""
 import pypdfium2 as pdfium
 import pytest
 from test_graphics import _annotated
@@ -21,11 +19,9 @@ def _strike(extra="", flags=4, rect=(100, 600, 260, 712)):
 
 
 @pytest.fixture
-def pdfium_page(monkeypatch):
-    """Open a PDF's first page with the backend reading geometry and annotations through
-    PDFium and pypdf."""
-    monkeypatch.setattr(_backend, "GRAPHICS_LIBRARY", "pdfium")
-    return lambda data: _backend.Page(pymupdf.open(stream=data, filetype="pdf")[0])
+def pdfium_page():
+    """Open a PDF's first page with the backend reading it through PDFium and pypdf."""
+    return lambda data: _backend.open_source(data)[0]
 
 
 def _one(page):
@@ -161,20 +157,33 @@ def test_page_geometry_in_single_precision():
         677.7999877929688, 1.100000023841858, 680.0, 3.299999952316284)
 
 
-def test_the_backend_reads_strikeouts_and_geometry_as_mupdf_does(monkeypatch):
+# What PyMuPDF 1.28.2 read of the page below (its strikeouts, rect and frame), pinned
+_NONE = {"title": "", "creationDate": "", "modDate": "", "id": ""}
+_READ_BY_MUPDF = (
+    [(False, [(89.5, 68.75), (139.5, 68.75), (89.5, 80.75), (139.5, 80.75), (189.5, 168.75),
+              (249.5, 168.75), (189.5, 180.75), (249.5, 180.75)], (89.5, 68.75, 249.5, 180.75),
+      {"title": "\u00c9", "creationDate": "", "modDate": "D:2024", "id": "n1"},
+      [0.10000000149011612, 0.25, 0.800000011920929]),
+     (False, [(89.87000274658203, 68.6400146484375), (140.39999389648438, 68.6400146484375),
+              (89.87000274658203, 80.25), (140.39999389648438, 80.25)], (89.0, 67.625, 141.25, 81.5),
+      _NONE, [0.0, 0.0, 0.0, 1.0]),
+     (True, [], None, {}, None),
+     (False, [], (289.79998779296875, 359.8500061035156, 339.6000061035156, 380.04998779296875),
+      _NONE, [])],
+    (0.0, 0.0, 760.5, 589.625),
+    (20.700000762939453, 559.5250244140625, 40.900001525878906, 579.3250122070312))
+
+
+def test_the_backend_reads_strikeouts_and_geometry_as_mupdf_does(pdfium_page):
     data = _annotated([_strike(QP + "/C [0.1 0.25 0.8] /T <FEFF00C9> /NM (n1) /M (D:2024)"),
                        _strike("/QuadPoints [100.37 712.11 150.9 712.11 100.37 700.5 150.9 "
                                "700.5] /C [0 0 0 1] ", rect=(99.5, 699.25, 151.75, 713.125)),
                        _strike(QP, flags=32), _strike(rect=(300.3, 400.7, 350.1, 420.9))],
                       page_extra="/Rotate 270 /CropBox [10.5 20.25 600.125 780.75]")
-    seen = {}
-    for lib in ("mupdf", "pdfium"):
-        monkeypatch.setattr(_backend, "GRAPHICS_LIBRARY", lib)
-        page = _backend.Page(pymupdf.open(stream=data, filetype="pdf")[0])
-        seen[lib] = ([(a.hidden, a.vertices, None if a.rect is None else tuple(a.rect),
-                       a.info and {k: a.info[k] for k in ("title", "creationDate", "modDate",
-                                                          "id")}, a.stroke)
-                      for a in page.annotations("StrikeOut")],
-                     tuple(page.rect), tuple(page.to_page_frame(10.3, 20.7, 30.1, 40.9)))
-    assert seen["pdfium"] == seen["mupdf"]
-    assert [a[0] for a in seen["mupdf"][0]] == [False, False, True, False]
+    page = pdfium_page(data)
+    seen = ([(a.hidden, a.vertices, None if a.rect is None else tuple(a.rect),
+              a.info and {k: a.info[k] for k in ("title", "creationDate", "modDate", "id")},
+              a.stroke)
+             for a in page.annotations("StrikeOut")],
+            tuple(page.rect), tuple(page.to_page_frame(10.3, 20.7, 30.1, 40.9)))
+    assert seen == _READ_BY_MUPDF

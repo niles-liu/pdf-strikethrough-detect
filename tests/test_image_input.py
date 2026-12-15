@@ -6,9 +6,9 @@ import os
 import warnings
 
 import numpy as np
-import pymupdf
 import pytest
 from PIL import Image
+from _pdfgen import Doc, GRAY, RGB, Rect
 
 import pdf_strikethrough as st
 from pdf_strikethrough import detect
@@ -20,20 +20,20 @@ from _synth import _final_chars
 
 def _page(highlight=None):
     """A rendered 200-dpi page with 'struck' struck through: (gray, rgb, exact Word boxes)."""
-    doc = pymupdf.open()
+    doc = Doc()
     page = doc.new_page(width=300, height=120)
     page.insert_text((20, 60), "keep struck", fontsize=20)
-    r = {w[4]: pymupdf.Rect(w[:4]) for w in page.get_text("words")}["struck"]
+    r = {w[4]: Rect(w[:4]) for w in page.get_text("words")}["struck"]
     if highlight is not None:
-        page.draw_rect(pymupdf.Rect(r.x0 - 2, r.y0, r.x1 + 2, r.y1), color=None, fill=highlight,
+        page.draw_rect(Rect(r.x0 - 2, r.y0, r.x1 + 2, r.y1), color=None, fill=highlight,
                        overlay=False)
     y = (r.y0 + r.y1) / 2
     page.draw_line((r.x0, y), (r.x1, y), width=1.5)
     W, H = page.rect.width, page.rect.height
     words = [Word(w[4], (w[0] / W, w[1] / H, w[2] / W, w[3] / H)) for w in page.get_text("words")]
-    rgb = page.get_pixmap(dpi=200, colorspace=pymupdf.csRGB)
+    rgb = page.get_pixmap(dpi=200, colorspace=RGB)
     rgb = np.frombuffer(rgb.samples, np.uint8).reshape(rgb.height, rgb.width, 3).copy()
-    gray = page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+    gray = page.get_pixmap(dpi=200, colorspace=GRAY)
     gray = np.frombuffer(gray.samples, np.uint8).reshape(gray.height, gray.width).copy()
     return gray, rgb, words
 

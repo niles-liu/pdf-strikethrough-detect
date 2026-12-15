@@ -9,10 +9,13 @@ structure. So a file is opened in steps, each of which can give PDFium a copy to
    object (one cut short has lost its trailer) is opened with a trailer naming that catalog
    appended, so PDFium rebuilds the table from what is left. A file pypdf reads as holding no page
    is a document of no page (PDFium opens no such file).
-2. **Repair.** The file is damaged when PDFium rebuilt its table, a trailer was appended, or an
-   entry of the table (as pypdf reads it) does not point at its object. PDFium then reads it
-   rebuilt (made to, with a startxref that points nowhere, when only an entry showed it) and saves
-   what it read, and both libraries read that copy.
+2. **Repair and encryption.** The file is damaged when PDFium rebuilt its table, a trailer was
+   appended, or an entry of the table (as pypdf reads it) does not point at its object. PDFium then
+   reads it rebuilt (made to, with a startxref that points nowhere, when only an entry showed it)
+   and saves what it read, and both libraries read that copy. A file encrypted with an empty user
+   password (one locked by an owner password only) is read the same way, through PDFium's copy
+   saved without its encryption: pypdf decrypts AES only with a package the install leaves out, and
+   an encrypted file's hidden content cannot be cut from it (:mod:`_optional_content`).
 3. **The page tree.** pypdf walks the whole tree (:func:`walk`): a cycle, or a node whose /Kids is
    not an array, makes the file unreadable; the pages it holds are read whatever its /Count entries
    say; a kid that is no dictionary reads as a blank page.
@@ -31,6 +34,8 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 from pypdf import PdfReader
 from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, NameObject, NumberObject
+
+from . import _fonts  # noqa: F401  (PDFium's own fonts for a font a PDF does not embed)
 
 # pypdf logs what it finds wrong in a damaged file; with no handler of the application's, Python
 # would print each to stderr. The records still reach handlers the application installs.
@@ -145,11 +150,18 @@ def _misplaced(reader, data):
     return False
 
 
-def _saved(pdf):
-    """PDFium's copy of `pdf` (a full rewrite of what it read), as bytes."""
+def _saved(pdf, decrypted=False):
+    """PDFium's copy of `pdf` (a full rewrite of what it read), as bytes; without its encryption
+    when `decrypted`."""
     buf = io.BytesIO()
-    pdf.save(buf)
+    pdf.save(buf, flags=raw.FPDF_REMOVE_SECURITY if decrypted else 0)
     return buf.getvalue()
+
+
+def _encrypted(pdf):
+    """Whether PDFium opened `pdf` through a security handler: it is encrypted, and opened with
+    the empty user password."""
+    return raw.FPDF_GetSecurityHandlerRevision(pdf.raw) != -1
 
 
 def _version(data):
@@ -458,19 +470,21 @@ def _from_what_is_left(data, error):
 
 def _repaired(pdf, data, repaired):
     """``(pdf, data, reader, repaired)`` after the damage check (module docstring, step 2): for a
-    damaged file, PDFium's saved copy of it as it read it rebuilt, opened again by both libraries.
-    `repaired` says the file is already known to be damaged (a trailer was appended)."""
+    damaged or encrypted file, PDFium's saved copy of it as it read it (rebuilt; decrypted), opened
+    again by both libraries. `repaired` says the file is already known to be damaged (a trailer
+    was appended)."""
     repaired = repaired or not raw.FPDF_DocumentHasValidCrossReferenceTable(pdf.raw)
     reader = None if repaired else _reader(data)
     if reader is not None and _misplaced(reader, data):
         forced = _open(_forced(data))
         pdf.close()
         pdf, repaired = forced, True
-    if not repaired:
+    encrypted = _encrypted(pdf)
+    if not repaired and not encrypted:
         return pdf, data, reader, False
-    data = _saved(pdf)
+    data = _saved(pdf, decrypted=encrypted)
     pdf.close()
-    return _open(data), data, _reader(data), True
+    return _open(data), data, _reader(data), repaired
 
 
 def open_pdf(source):

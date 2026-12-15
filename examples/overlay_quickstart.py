@@ -7,38 +7,28 @@ detected strikes boxed.
 
     python examples/overlay_quickstart.py [OUT_DIR]
 
-Only needs the base install (pymupdf + pillow ship with the package).
+Only needs the base install (pypdfium2, which writes the sample PDF, and pillow ship with the
+package).
 """
 import sys
 
-import pymupdf
-
 import pdf_strikethrough as st
+
+from _redline import redline_pdf
 
 
 def build_redline_pdf() -> bytes:
     """One page: a vector strike through 'brown', and an Acrobat-style /StrikeOut annotation
     (author 'J. Reviewer', red) through 'lazy'."""
-    doc = pymupdf.open()
-    page = doc.new_page(width=595, height=842)
-    page.insert_text((72, 120), "The quick brown fox jumps over the lazy dog", fontsize=14)
-    boxes = {w[4]: pymupdf.Rect(w[:4]) for w in page.get_text("words")}
-    r = boxes["brown"]
-    ymid = (r.y0 + r.y1) / 2
-    page.draw_line(pymupdf.Point(r.x0, ymid), pymupdf.Point(r.x1, ymid), width=1.2,
-                   color=(0.8, 0, 0))
-    annot = page.add_strikeout_annot(boxes["lazy"])
-    annot.set_info(title="J. Reviewer")
-    annot.set_colors(stroke=(1, 0, 0))
-    annot.update()
-    return doc.tobytes()
+    return redline_pdf("The quick brown fox jumps over the lazy dog", struck=("brown",),
+                       color=(0.8, 0, 0), width=1.2, annotated=("lazy",), author="J. Reviewer")
 
 
 def main() -> None:
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "."
     pdf = build_redline_pdf()
 
-    print("struck words with evidence (union of vector + flag + annotation):")
+    print("struck words with evidence (union of vector + annotation):")
     for w in st.strikethroughs_in_pdf(pdf, method="both"):
         bits = []
         if w.get("stroke_color") is not None:

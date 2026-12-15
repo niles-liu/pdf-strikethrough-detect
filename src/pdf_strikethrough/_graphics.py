@@ -1,5 +1,5 @@
-"""A page's drawings, paint order and image boxes read with PDFium (pypdfium2), in the shapes the
-package reads from PyMuPDF: ``get_drawings``, the paint log (``get_bboxlog``), the text trace
+"""A page's drawings, paint order and image boxes read with PDFium (pypdfium2), in the shapes of
+PyMuPDF's calls: ``get_drawings``, the paint log (``get_bboxlog``), the text trace
 (``get_texttrace``) numbered by the same count, and the image boxes (``get_image_info``).
 
 Every rule here was measured on PyMuPDF's output with synthetic pages and checked on the public
@@ -200,8 +200,11 @@ def render(page, fr, dpi, gray):
     try:
         R.FPDFBitmap_FillRect(bitmap, 0, 0, w, h, 0xFFFFFFFF)
         z = dpi / 72          # PDFium's matrix starts from the page's displayed frame, in points
+        # PDFium draws the text itself on every system: on macOS it would otherwise hand most of
+        # it to the system's text drawing (CoreGraphics), whose pixels differ from its own. A
+        # luminosity soft mask is drawn without the flag, so on macOS text in one still goes there
         R.FPDF_RenderPageBitmapWithMatrix(bitmap, page.raw, R.FS_MATRIX(z, 0, 0, z, 0, 0),
-                                          R.FS_RECTF(0, 0, w, h), 0)
+                                          R.FS_RECTF(0, 0, w, h), R.FPDF_NO_NATIVETEXT)
         stride = R.FPDFBitmap_GetStride(bitmap)
         buf = ctypes.cast(R.FPDFBitmap_GetBuffer(bitmap),
                           ctypes.POINTER(ctypes.c_ubyte * (stride * h))).contents

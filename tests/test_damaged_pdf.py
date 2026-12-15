@@ -1,6 +1,5 @@
-"""Damaged and malformed PDFs, opened by PDFium and pypdf (``_backend.DOCUMENT_LIBRARY``
-"pdfium", ``_document.py``): what opens, what is repaired and how, which pages are read, and the
-errors and warnings. ``test_invalid_pdf.py`` holds the same contract for documents MuPDF opens."""
+"""Damaged and malformed PDFs, opened by PDFium and pypdf (``_document.py``): what opens, what is
+repaired and how, which pages are read, and the errors and warnings."""
 import io
 import re
 
@@ -10,13 +9,6 @@ from PIL import Image
 import pdf_strikethrough as st
 from pdf_strikethrough import __main__ as cli
 from pdf_strikethrough import _backend, _document
-
-
-@pytest.fixture(autouse=True)
-def pdfium_documents(monkeypatch):
-    monkeypatch.setattr(_backend, "TEXT_LIBRARY", "pdfium")
-    monkeypatch.setattr(_backend, "GRAPHICS_LIBRARY", "pdfium")
-    monkeypatch.setattr(_backend, "DOCUMENT_LIBRARY", "pdfium")
 
 
 # --------------------------------------------------------------------------------------- builders
@@ -71,6 +63,37 @@ def _tree(root, **objects):
                  **_text_pages(3), **{int(k[1:]): v for k, v in objects.items()}})
 
 
+def _packed(objects):
+    """A PDF of `objects` ({number: body}, 1 the catalog) with every one that is not a stream
+    packed in one object stream (PDF 1.5), found through a cross-reference stream."""
+    packed = sorted(n for n, body in objects.items() if "stream" not in body)
+    head = " ".join(f"{n} {o}" for n, o in zip(packed, _starts(objects[n] for n in packed)))
+    data = (head + "\n" + "".join(objects[n] + "\n" for n in packed)).encode()
+    stm, xref = max(objects) + 1, max(objects) + 2
+    out, offsets = b"%PDF-1.5\n", {}
+    for n in sorted(set(objects) - set(packed)):
+        offsets[n] = len(out)
+        out += f"{n} 0 obj\n{objects[n]}\nendobj\n".encode()
+    offsets[stm] = len(out)
+    out += (f"{stm} 0 obj\n<< /Type /ObjStm /N {len(packed)} /First {len(head) + 1} "
+            f"/Length {len(data)} >>\nstream\n").encode() + data + b"\nendstream\nendobj\n"
+    offsets[xref] = len(out)
+    rows = b"".join(b"\x01" + offsets[n].to_bytes(4, "big") + b"\x00\x00" if n in offsets
+                    else b"\x02" + stm.to_bytes(4, "big") + packed.index(n).to_bytes(2, "big")
+                    if n in packed else b"\x00\x00\x00\x00\x00\xff\xff" for n in range(xref + 1))
+    out += (f"{xref} 0 obj\n<< /Type /XRef /Size {xref + 1} /W [1 4 2] /Root 1 0 R "
+            f"/Length {len(rows)} >>\nstream\n").encode() + rows + b"\nendstream\nendobj\n"
+    return out + f"startxref\n{offsets[xref]}\n%%EOF\n".encode()
+
+
+def _starts(bodies):
+    """Where each of `bodies` starts in an object stream that holds them one per line."""
+    at = 0
+    for body in bodies:
+        yield at
+        at += len(body) + 1
+
+
 VALID = _tree("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>")
 STALE = b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
 CYCLE = _pdf({1: CATALOG, 2: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -118,12 +141,6 @@ REPAIRED = ("the PDF is damaged and was repaired to open it; text or drawings ma
             "a page with no strikes found is not proof that it has none")
 
 
-def test_the_switch_needs_pdfium_reading_the_pages(monkeypatch):
-    monkeypatch.setattr(_backend, "TEXT_LIBRARY", "mupdf")
-    with pytest.raises(RuntimeError, match="DOCUMENT_LIBRARY"):
-        st.detect_pdf(VALID)
-
-
 def test_a_valid_pdf_reads_every_page_with_no_warning(recwarn):
     res = st.detect_pdf(VALID)
     assert res["page_count"] == 3 and res["warnings"] == [] and len(recwarn) == 0
@@ -147,6 +164,14 @@ def test_invalid_pdf_error_is_a_value_error():
     assert isinstance(raised.value, ValueError)
     assert not isinstance(raised.value, RuntimeError)
     assert isinstance(raised.value.__cause__, _document.Unreadable)
+
+
+def test_a_closed_document_is_refused():
+    doc = st.open_pdf(VALID)
+    doc.close()
+    for call in (st.detect_pdf, st.open_pdf, st.strikethroughs_in_pdf):
+        with pytest.raises(ValueError, match="document closed"):
+            call(doc)
 
 
 def test_image_bytes_and_paths_point_to_detect_image_file(tmp_path):
@@ -400,6 +425,22 @@ def test_a_tree_deeper_than_the_walk_descends_is_broken():
         st.detect_pdf(data)
 
 
+def test_a_long_tree_in_an_object_stream_reads_whole(recwarn):
+    # 300 pages under three nodes, every dictionary packed in one object stream; the first page
+    # shows "page0" and the last "page1"
+    leaves = {100 + i: _leaf(10 + i // 100, 0 if i == 0 else 1 if i == 299 else None)
+              for i in range(300)}
+    nodes = {10 + k: f"<< /Type /Pages /Parent 2 0 R /Count 100 /Kids ["
+                     f"{' '.join(f'{100 + 100 * k + i} 0 R' for i in range(100))}] >>"
+             for k in range(3)}
+    data = _packed({1: CATALOG, 2: "<< /Type /Pages /Kids [10 0 R 11 0 R 12 0 R] /Count 300 >>",
+                    **nodes, **leaves, **_text_pages(2)})
+    res = st.detect_pdf(data, pages=[0, 299])
+    assert res["page_count"] == 300 and res["warnings"] == [] and len(recwarn) == 0
+    texts = _texts(data)
+    assert texts[0] == "page0" and texts[299] == "page1" and set(texts[1:299]) == {""}
+
+
 def _claims(count, padding=0):
     """One page under a Pages node claiming `count`, the file padded with null objects."""
     return _pdf({1: CATALOG, 2: f"<< /Type /Pages /Kids [3 0 R] /Count {count} >>", 3: _leaf(2),
@@ -552,8 +593,10 @@ def test_the_catalog_as_a_kid_reads_as_a_blank_letter_page(recwarn):
                           f">> 4 0 R] /Count 2 >>", 4: _leaf(2, 1), **_text_pages(2)}),
      ["page0", "page1"]),
     (_pdf({1: CATALOG, 2: f"<< /Type /Page {BOX} {SHOWS0} >>", **_text_pages(1)}), ["page0"]),
+    (_pdf({1: CATALOG, 2: "<< /Kids [3 0 R 4 0 R] /Count 2 >>", 3: _leaf(2, 0), 4: _leaf(2, 1),
+           **_text_pages(2)}), ["page0", "page1"]),
 ], ids=["a page listed twice", "a node listed twice", "a page held in /Kids",
-        "a root that is a page"])
+        "a root that is a page", "no /Type on the root"])
 def test_trees_both_libraries_read_alike_give_no_warning(data, texts, recwarn):
     res = st.detect_pdf(data)
     assert res["page_count"] == len(texts) and res["warnings"] == [] and len(recwarn) == 0

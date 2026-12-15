@@ -6,25 +6,26 @@ import io
 import pickle
 import struct
 
-import pymupdf
 import pytest
 from PIL import Image
+from _pdfgen import Doc
 
 import pdf_strikethrough as st
-from pdf_strikethrough import detect
+from pdf_strikethrough import _backend, detect
 from _synth import _scanned_pdf
 
 
 def _native(n=3):
-    doc = pymupdf.open()
+    doc = Doc()
     for _ in range(n):
         doc.new_page(width=300, height=100).insert_text((20, 50), "hello", fontsize=20)
     return doc.tobytes()
 
 
 def _rendered_mpix(data, dpi):
-    doc = pymupdf.open("pdf", data)
-    return sum(p.get_pixmap(dpi=dpi).width * p.get_pixmap(dpi=dpi).height for p in doc) / 1e6
+    """The megapixels of the document's pages rendered at `dpi` (as the package renders them)."""
+    with _backend.open_source(data) as doc:
+        return sum(doc[i].render(dpi, True).size for i in range(doc.page_count)) / 1e6
 
 
 def _tiff(sizes):
@@ -186,7 +187,8 @@ def test_max_mpix_measures_a_page_the_raster_budget_scales_down(monkeypatch):
     data = _scanned_pdf(1)
     budget = _rendered_mpix(data, 200) / 4               # the page fits at about 100 dpi
     monkeypatch.setattr(detect, "MAX_RENDER_MPIX", budget)
-    rect = pymupdf.open("pdf", data)[0].rect
+    with _backend.open_source(data) as doc:
+        rect = doc[0].rect
     capped = int(round((budget * 1e6 / (rect.width / 72 * rect.height / 72)) ** 0.5))
     assert 90 < capped < 110
     with pytest.raises(st.LimitExceededError) as e:
@@ -195,7 +197,8 @@ def test_max_mpix_measures_a_page_the_raster_budget_scales_down(monkeypatch):
 
 
 def test_blank_pages_count_nothing():
-    doc = pymupdf.open("pdf", _scanned_pdf(1))
+    doc = Doc()
+    doc.insert_pdf(_scanned_pdf(1))
     doc.new_page()
     mpix = _rendered_mpix(_scanned_pdf(1), 200)
     res = st.detect_pdf(doc.tobytes(), words_by_page={0: []}, max_mpix=mpix)
@@ -206,9 +209,10 @@ def test_a_long_pdf_is_refused_before_its_pages_are_loaded(monkeypatch):
     # a small file can list millions of pages; at most the first is loaded, to count them
     data = _native(40)
     loaded = []
-    real = pymupdf.Document.load_page
-    monkeypatch.setattr(pymupdf.Document, "load_page",
-                        lambda self, *a, **k: loaded.append(a[0]) or real(self, *a, **k))
+    for how in ("__getitem__", "load_page"):           # the package's two ways to a page
+        real = getattr(_backend.Doc, how)
+        monkeypatch.setattr(_backend.Doc, how,
+                            lambda self, pno, real=real: loaded.append(pno) or real(self, pno))
     with pytest.raises(st.LimitExceededError):
         st.detect_pdf(data, max_pages=10)
     assert set(loaded) <= {0}
