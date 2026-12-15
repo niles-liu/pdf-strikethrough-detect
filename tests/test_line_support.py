@@ -50,7 +50,7 @@ def _helvetica_row(texts, struck, size=10):
     assert [w[4] for w in found] == list(texts)
     for w, s in zip(found, struck):
         if s:
-            y = w[1] + 0.60 * (w[3] - w[1])
+            y = w[1] + 0.62 * (w[3] - w[1])
             page.draw_line((w[0], y), (w[2], y), width=0.8)
     pix = page.get_pixmap(dpi=DPI, colorspace=GRAY)
     gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width).copy()

@@ -35,6 +35,8 @@ import pypdfium2.raw as raw
 from pypdf import PdfReader
 from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, NameObject, NumberObject
 
+from . import _fonts  # noqa: F401  (PDFium's own fonts for a font a PDF does not embed)
+
 # pypdf logs what it finds wrong in a damaged file; with no handler of the application's, Python
 # would print each to stderr. The records still reach handlers the application installs.
 logging.getLogger("pypdf").addHandler(logging.NullHandler())

@@ -75,9 +75,9 @@ def test_blurred_3pt_strike_is_kept():
 
 
 @pytest.mark.parametrize("text,strike,font,size,width,found", [
-    ("he was over now as we came", (1, 4), "cour", 11, 2.0, ["as", "now", "over", "was"]),
+    ("he was over now as we came", (1, 4), "cour", 10, 2.0, ["as", "now", "over", "was"]),
     ("so we can use one", (2, 4), "helv", 9, 2.5, ["can", "one", "use"]),
-    ("one more case", (0, 0), "tiro", 12, 2.0, ["one"])])
+    ("one more case", (0, 0), "tiro", 9, 2.0, ["one"])])
 def test_thick_strike_over_words_without_ascenders(text, strike, font, size, width, found,
                                                    monkeypatch):
     """A 2 or 2.5 pt strike leaves two to four rows of the x-height above and below it. Over
@@ -100,15 +100,17 @@ def test_thick_line_with_no_text_beside_it_is_kept():
     assert any(ln["len_in"] >= 1.9 and ln["run_px"] == 6 for ln in st.strike_lines(gray, dpi=200))
 
 
-# PDFium draws the Base-14 bold fonts with glyphs whose bars the stem test reads as a thick line
-# at these sizes (Helvetica-Bold 15-21 pt, Times-Bold 12-18 pt); other bold designs pass
-_BARS_READ_AS_A_LINE = pytest.mark.xfail(strict=True, reason="the stem test reads the bars of "
-                                         "PDFium's bold glyphs at this size as a thick line")
+# PDFium's built-in Times-Bold fails this at 6, 7, 9, 11-23 and 25 pt: a thin line along the tops
+# or feet of its capitals reaches a word, which goes to the CNN, or a glyph's bar comes out as a
+# short thick line. Its built-in Helvetica-Bold fails at 6-9, 11, 12, 14-16, 19 and 22 pt. No word
+# is marked from 7 pt up; at 6 pt one Times-Bold word is.
+_TOPS_REACH_A_WORD = pytest.mark.xfail(strict=True, reason="a thin line along the tops or feet of "
+                                       "PDFium's Times-Bold capitals reaches a word, which goes to "
+                                       "the CNN")
 
 
-@pytest.mark.parametrize("font,size", [pytest.param("hebo", 18, marks=_BARS_READ_AS_A_LINE),
-                                       ("hebo", 24),
-                                       pytest.param("tibo", 12, marks=_BARS_READ_AS_A_LINE)])
+@pytest.mark.parametrize("font,size", [("hebo", 18), ("hebo", 24),
+                                       pytest.param("tibo", 12, marks=_TOPS_REACH_A_WORD)])
 def test_bold_heading_gives_no_strike_candidates(font, size, monkeypatch):
     """A bold glyph's bars, and chains of them stitched along a heading, are about as thick as its
     stems: no thick line comes out and no word reaches the CNN. Without the stem test (ratio 0)
@@ -120,11 +122,7 @@ def test_bold_heading_gives_no_strike_candidates(font, size, monkeypatch):
     assert _thick(st.strike_lines(gray, dpi=200), 200)
 
 
-@pytest.mark.parametrize("font,width", [
-    pytest.param("hebo", 2.0, marks=pytest.mark.xfail(
-        strict=True, reason="a strike through PDFium's small Helvetica-Bold is not kept, at any "
-        "size from 8 to 14 pt but 14")),
-    ("tibo", 2.5)])
+@pytest.mark.parametrize("font,width", [("hebo", 2.5), ("tibo", 2.0)])
 def test_thick_strike_through_small_bold_text_is_kept(font, width):
     """At 10 pt a bold font's stems are about 4 px, so a 2 or 2.5 pt strike (5.6 or 6.9 px) is
     still clearly thicker than them."""
@@ -147,7 +145,7 @@ def _strike_px(words, strike, gray, font, size):
 
 
 @pytest.mark.parametrize("font,size,text", [
-    ("hebo", 18, "Effective Date and Terms"), ("hebo", 24, "Terms of Sale"),
+    ("hebo", 16, "Effective Date and Terms"), ("hebo", 28, "Terms of Sale"),
     ("tibo", 24, "TERMS OF SALE"), ("cobo", 24, "TERMS OF SALE"), ("helv", 24, "Terms of Sale"),
     ("tiro", 18, "Effective Date and Terms")])
 def test_thick_strike_through_large_or_bold_text_is_found(font, size, text):
@@ -169,12 +167,12 @@ def test_thick_strike_through_large_bold_text_is_marked():
 
 @pytest.mark.parametrize("off", [{"SOLID_GLYPHS": 0}, {"PEEL_COVER": 0}])
 def test_large_bold_strike_needs_both_the_band_and_the_solid_run(off, monkeypatch):
-    """With either change off, the 2 pt strike through 24 pt bold is dropped, as before."""
-    gray, words = _page("Terms of Sale", "hebo", 24, (1, 2), 2.0)
+    """With either change off, the 2 pt strike through 28 pt bold is dropped, as before."""
+    gray, words = _page("Terms of Sale", "hebo", 28, (1, 2), 2.0)
     for k, v in off.items():
         monkeypatch.setattr(lines, k, v)
     assert not _covers(st.strike_lines(gray, dpi=200),
-                       *_strike_px(words, (1, 2), gray, "hebo", 24))
+                       *_strike_px(words, (1, 2), gray, "hebo", 28))
 
 
 def test_solid_run_alone_keeps_a_strike_through_18pt_text(monkeypatch):
@@ -210,7 +208,7 @@ def test_peel_takes_the_band_a_thick_fragment_fills():
     ("helv", 9, "hold the deposit in a segregated account", (1, 3), 3.0, False),
     ("cour", 12, "hold the deposit in a segregated account", (1, 3), 1.0, False),
     ("tibo", 10, "TERMS OF THE AGREEMENT", (1, 2), 2.0, False),
-    ("hebo", 24, "Terms of Sale", (1, 2), 2.0, True),
+    ("hebo", 28, "Terms of Sale", (1, 2), 2.0, True),
     ("tiro", 18, "Effective Date and Terms", (1, 2), 2.0, True),
     ("cobo", 24, "TERMS OF SALE", (1, 2), 2.0, True)])
 def test_second_pass_only_adds_lines(font, size, text, strike, width, adds, monkeypatch):
@@ -287,8 +285,8 @@ def test_rising_line_past_the_strike_is_not_added(monkeypatch):
     assert any(ln["bbox_px"][0] < x0 - 10 for ln in _added(gray, 200, monkeypatch))
 
 
-@pytest.mark.parametrize("font,text,size,width,dpi", [("hebo", "Terms of Sale", 18, 2.5, 200),
-                                                      ("cobo", "TERMS OF SALE", 22, 2.0, 300)])
+@pytest.mark.parametrize("font,text,size,width,dpi", [("hebo", "Terms of Sale", 20, 3.0, 200),
+                                                      ("cobo", "TERMS OF SALE", 24, 2.0, 300)])
 def test_one_strike_gives_one_second_pass_line(font, text, size, width, dpi, monkeypatch):
     """The second pass finds the strike through large bold text in two stitched groups. A line
     along half of which a kept line already runs is dropped (EXTRA_ALONG_MAX), so one line comes

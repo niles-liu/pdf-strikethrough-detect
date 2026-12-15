@@ -46,6 +46,12 @@ The API breaks. To move from 0.14:
   wheels.
 - New required dependency: pypdf 5.0.1 or later (BSD 3-Clause), which walks the page trees, reads
   the annotations and leaves out the optional content (layers) a document hides when it opens.
+- Importing the package sets PDFium's font lookup for the whole process: a font a PDF does not
+  embed is drawn with PDFium's built-in fonts on every system, not the system's own (Arial for
+  Helvetica on Windows, for one), so a render does not depend on the fonts installed. A Chinese,
+  Japanese or Korean font is still drawn with the system's. The built-in fonts cover Latin text
+  only: text in another script in such a font, Cyrillic or Greek for example, can be missing from
+  a render. Other code in the process that draws PDFs with pypdfium2 gets the same fonts.
 
 ### Removed
 - The PyMuPDF dependency: installing the package no longer installs PyMuPDF, and nothing in it

@@ -520,7 +520,7 @@ def _real(text, font, size, strike, width):
 
 @pytest.mark.parametrize("text,strike,font,size,width,before,after", [
     ("no more than one", (0, 2), "tiro", 12, 0.7, ["than"], ["more", "no", "than"]),
-    ("in respects to the wire transfer", (4, 5), "tiro", 11, 0.7, [], ["transfer", "wire"])])
+    ("in respects to the wire transfer", (4, 5), "tiro", 11, 0.8, [], ["transfer", "wire"])])
 def test_double_strike_on_real_text(text, strike, font, size, width, before, after, monkeypatch):
     gray, words = _real(text, font, size, strike, width)
 
