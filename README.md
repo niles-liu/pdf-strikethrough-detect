@@ -101,8 +101,8 @@ pages, 2,165 strikes;
 
 | Backend | Setup | Strikes recovered | Word boxes |
 |---|---|---|---|
-| Azure Document Intelligence (`di_result=`) | cloud, paid | 95.7% with the default; 98.1% with `confidence_free()` | exact words |
-| RapidOCR (`[rapidocr]`) | pip only | 97.2% | phrases |
+| Azure Document Intelligence (`di_result=`) | cloud, paid | 95.6% with the default; 98.1% with `confidence_free()` | exact words |
+| RapidOCR (`[rapidocr]`) | pip only | 97.3% | phrases |
 | Tesseract (`[tesseract]`) | system binary | not benchmarked | words |
 
 **Confidence.** RapidOCR's confidences are near 1.0 whether a word is struck or not, so every entry

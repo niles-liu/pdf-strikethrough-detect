@@ -70,7 +70,7 @@ still differs is below. On the benchmark corpus (10 public redline PDFs), 57 of 
 `vector` records (0.10%) differ in text or presence: 26 words ending in a soft hyphen, 30 records on
 formula pages whose fonts map glyphs to the wrong characters, and one other. The rest are identical
 or differ only in rounding (boxes by under 0.0001 of the page, `coverage` by 0.001) and in
-`stroke_color` (below), except 35 boxes moved on those formula pages. On the README's 472 printed
+`stroke_color` (below), except 34 boxes moved on those formula pages. On the README's 472 printed
 scanned pages the default finds 2 struck words fewer (88.9% either way), and the README's recovery
 and Azure DI figures are re-measured with this release.
 - Text: a soft hyphen (U+00AD) ending a word reads `-`. A glyph a font's character map sends to
