@@ -49,7 +49,7 @@ dependencies = [
 rapidocr = ["rapidocr>=3.2", "onnxruntime>=1.18"]   # free, pip-only scanned-word OCR backend
                                                     # (>=3.2: nested word_results shape)
 tesseract = ["pytesseract>=0.3.10"]    # needs the tesseract system binary too
-dev = ["pytest>=7.0", "ruff==0.17.5",   # tests + the linter CONTRIBUTING/CI run (pinned == CI)
+dev = ["pytest>=7.0", "ruff==0.17.7",   # tests + the linter CONTRIBUTING/CI run (pinned == CI)
        "reportlab>=5"]                  # writes the tests' PDFs (tests/_pdfgen.py)
 
 [project.scripts]
