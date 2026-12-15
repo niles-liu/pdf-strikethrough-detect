@@ -6,7 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+The API breaks. To move from 0.14:
+- Pass a path, bytes or a binary file instead of a PyMuPDF document: `st.detect_pdf(doc.tobytes())`.
+  For the page functions, open the PDF with `st.open_pdf()` and pass its pages:
+  `with st.open_pdf(path) as doc: st.classify_page_source(doc[0])`.
+- Replace `method="flag"` with `"vector"` or `"both"`.
+- Replace `clean_markdown()` with `st.detect_pdf(source)["clean_text"]`, or `["markdown"]` for the
+  text with deletions marked `~~struck~~`.
+- Catch `InvalidPdfError` (or `ValueError`) where `except RuntimeError` caught it.
+- To load a `.pt` model, install torch yourself, from PyTorch's CPU index:
+  `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
+
+### Added
+- `Document` and `Page`: what `open_pdf()` returns, and its pages. A `Document` has `page_count`,
+  `len()`, indexing, iteration and `close()`, and closes at the end of a `with` statement; a `Page`
+  has `number` and `rect`.
+
 ### Changed
+- `open_pdf()` returns a `Document`, not a PyMuPDF document. `detect_pdf`, `strikethroughs_in_pdf`,
+  `render_overlay`, `save_overlays` and `dump_crops` take a path, bytes, a binary file or a
+  `Document`; `classify_page_source`, `render_page_gray`, `page_strikes`, `native_page_strikes` and
+  `native_annot_strikes` take a `Page`; `native_doc_strikes` takes a `Document`. A PyMuPDF
+  document or page raises `TypeError`, saying what to pass instead.
+- `method="both"` is the vector records plus the `/StrikeOut` annotations; it no longer adds the
+  words only MuPDF's strikeout flag marked.
+- `InvalidPdfError` is a `ValueError` only, no longer a `pymupdf.FileDataError` (a `RuntimeError`).
+- Results keep `schema_version` 1: no record key changed, and no record has tier `"flag"` now.
 - README: the License section says that PyMuPDF, a required dependency, is licensed under the GNU
   AGPL v3.0 or commercially by Artifex, as is pymupdf4llm for the `markdown` extra.
 - The `markdown` extra on Python 3.10 no longer accepts pymupdf4llm 1.27.x or 1.28.0: each pins a
@@ -22,6 +47,20 @@ All notable changes to this project are documented here. The format follows
 - New required dependency: pypdf 5.0.1 or later (BSD 3-Clause), which the new reader uses to find
   the optional content (layers) a document hides when it opens and leave it out. Not used by
   default yet either.
+
+### Removed
+- `method="flag"` (in `strikethroughs_in_pdf`, `detect_pdf`, `page_strikes` and the CLI's
+  `--method`) and `native_flag_strikes`; asking for it raises `ValueError` naming what to use. The
+  README's 99.8% flag-confirmation figure stays as a result measured with 0.14.2, and
+  `benchmarks/confirmation_rate.py`, which needs the flag, is removed (it is kept at the v0.14.2
+  tag).
+- `clean_markdown()`, `native_markdown()` and `strip_struck_markdown()`, with the `markdown` extra
+  (pymupdf4llm). Each name raises an `AttributeError` that names its replacement.
+- The `words=` argument of `classify_page_source`, `page_strikes`, `native_page_strikes` and
+  `native_annot_strikes`. It let a caller holding a PyMuPDF page read its words once; a `Page`
+  keeps what it has read.
+- The `torch` extra: on Linux it installed NVIDIA's CUDA libraries. The model still loads from a
+  `.pt` checkpoint when torch is installed.
 
 ## [0.14.2] - 2026-11-07
 

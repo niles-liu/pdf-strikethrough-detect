@@ -109,13 +109,13 @@ def test_a_document_opened_for_the_call_is_closed_on_the_error(data, monkeypatch
     assert len(opened) == 1 and opened[0].is_closed
 
 
-def test_invalid_pdf_error_is_a_value_error_and_still_a_file_data_error():
-    # ValueError like the package's other input errors; FileDataError (a RuntimeError) like the
-    # error opening a broken file raised before, so handlers written for that still catch it
+def test_invalid_pdf_error_is_a_value_error_only():
+    # ValueError like the package's other input errors; since 0.15.0 no longer a FileDataError
+    # (a RuntimeError), which it carries as its cause
     with pytest.raises(st.InvalidPdfError) as raised:
         st.detect_pdf(b"not a pdf")
     assert isinstance(raised.value, ValueError)
-    assert isinstance(raised.value, pymupdf.FileDataError)
+    assert not isinstance(raised.value, RuntimeError)
     assert isinstance(raised.value.__cause__, pymupdf.FileDataError)
 
 
@@ -138,12 +138,6 @@ def test_an_image_path_is_not_a_pdf(tmp_path):
     path.write_bytes(_png())
     with pytest.raises(st.InvalidPdfError, match="detect_image_file"):
         st.detect_pdf(path, on_missing_ocr="skip")
-
-
-def test_a_document_the_caller_opened_is_used_as_it_is():
-    # the caller chose the document; an image MuPDF opened for them still reads as a scanned page
-    res = st.detect_pdf(pymupdf.open(stream=_png()), on_missing_ocr="skip")
-    assert res["page_count"] == 1 and res["page_sources"] == ["scanned"]
 
 
 @pytest.mark.parametrize("name, data, dump", [
@@ -179,8 +173,9 @@ def test_only_an_image_is_pointed_to_detect_image_file(tmp_path):
 
 
 def test_a_closed_document_is_refused_as_before():
-    doc = pymupdf.open()
-    doc.new_page()
+    blank = pymupdf.open()
+    blank.new_page()
+    doc = st.open_pdf(blank.tobytes())
     doc.close()
     for call in (st.detect_pdf, st.open_pdf, st.strikethroughs_in_pdf):
         with pytest.raises(ValueError, match="document closed"):
@@ -198,9 +193,6 @@ def test_an_overlay_of_a_page_the_document_lacks_is_an_index_error():
 def test_the_other_pdf_functions_warn_about_a_short_page_tree():
     with pytest.warns(UserWarning, match="holds 1"):
         assert st.strikethroughs_in_pdf(_claims(3)) == []
-    pytest.importorskip("pymupdf4llm")
-    with pytest.warns(UserWarning, match="holds 1"):
-        st.clean_markdown(_claims(3))
 
 
 def test_cli_reports_a_broken_page_tree_without_a_traceback(tmp_path, capsys):
@@ -287,13 +279,6 @@ def test_a_broken_first_page_matters_only_when_it_is_read(tmp_path, capsys):
     assert "cannot open" in capsys.readouterr().err
 
 
-@pytest.mark.skipif(not COUNT_PAST_REFUSED, reason="this MuPDF counts the pages it holds")
-def test_a_document_the_caller_opened_whose_page_count_raises():
-    for call in (st.detect_pdf, st.open_pdf):
-        with pytest.raises(st.InvalidPdfError):
-            call(pymupdf.open("pdf", _claims(9)))
-
-
 def test_a_count_past_the_files_objects():
     # refused where MuPDF refuses it (and so in UNWALKABLE); where it counts the pages the tree
     # holds, read as any short page tree is
@@ -340,14 +325,6 @@ def test_the_warning_names_the_pages_read():
     assert str(two[0].message) == (
         "the PDF says it has 4 pages but its page tree holds 2; only those pages were read, so "
         "strikes on the missing pages are not reported")
-
-
-def test_no_warning_once_the_caller_changes_the_page_count(recwarn):
-    doc = st.open_pdf(_claims(3))
-    for _ in range(4):
-        doc.new_page()
-    res = st.detect_pdf(doc)
-    assert res["page_count"] == 5 and res["warnings"] == [] and len(recwarn) == 0
 
 
 def test_cli_reads_the_pages_a_short_page_tree_holds(tmp_path, capsys):
@@ -456,15 +433,14 @@ def test_an_indirect_count_is_the_claim():
         assert st.detect_pdf(INDIRECT_COUNT)["page_count"] == 2
 
 
-def test_mupdf_running_out_of_memory_reading_the_claim_is_not_an_invalid_pdf():
-    doc = pymupdf.open("pdf", LOW_ROOT)
-
+def test_mupdf_running_out_of_memory_reading_the_claim_is_not_an_invalid_pdf(monkeypatch):
     def no_memory(*_):
         raise pymupdf.mupdf.FzErrorSystem("code=2: realloc (28346448 bytes) failed")
 
-    doc.xref_get_key = no_memory                       # as MuPDF raises it, under a memory cap
+    # as MuPDF raises it, under a memory cap
+    monkeypatch.setattr(pymupdf.Document, "xref_get_key", no_memory)
     with pytest.raises(pymupdf.mupdf.FzErrorSystem):
-        st.detect_pdf(doc)
+        st.detect_pdf(LOW_ROOT)
 
 
 @pytest.mark.parametrize("data", [
@@ -668,15 +644,12 @@ def test_a_repair_while_a_page_is_detected_is_an_invalid_pdf(on):
         st.strikethroughs_in_pdf(data, method="annot")
 
 
-def test_rendering_or_markdown_that_repairs_the_file_is_an_invalid_pdf():
+def test_rendering_that_repairs_the_file_is_an_invalid_pdf():
     data = SHRINKS["on reading a page"]
     if not _mupdf_shrinks(data):
         pytest.skip("this MuPDF keeps the page tree it opened")
     with pytest.raises(st.InvalidPdfError, match="page tree changed from 3 to 1 pages"):
         st.render_overlay(data, {"words": []}, pages=[0, 1, 2])
-    pytest.importorskip("pymupdf4llm")
-    with pytest.raises(st.InvalidPdfError, match="page tree changed from 3 to 1 pages"):
-        st.clean_markdown(data)
 
 
 # Reading page 0's text repairs the file to a root whose /Count is past the file's objects
@@ -756,22 +729,6 @@ def test_a_tree_mupdf_maps_is_not_walked():
     low = pymupdf.open("pdf", LOW_ROOT)
     low.load_page(0)
     assert not detect._page_map_loaded(low) and detect._tree_pages(low, low.page_count)[0] == 1
-
-
-@pytest.mark.filterwarnings("ignore:the PDF is damaged")
-@pytest.mark.parametrize("repaired", [False, True], ids=["a valid file", "a file MuPDF repaired"])
-def test_a_page_the_caller_adds_while_detecting_is_not_a_repair(repaired):
-    # repaired: page 1's content has a misspelt header, so the caller's read repairs the file
-    data = _pdf({1: CATALOG, 2: "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
-                 3: _leaf(2, 0), 4: _leaf(2, 1), 5: _leaf(2, 2), **_text_pages(3)},
-                broken=21 if repaired else None)
-    doc = pymupdf.open("pdf", data)
-    for page in doc:
-        page.get_text()
-    if doc.is_repaired != repaired or doc.page_count != 3:
-        pytest.skip("this MuPDF reads the file another way")
-    res = st.detect_pdf(doc, progress=lambda done, *_: doc.new_page() if done == 1 else None)
-    assert len(res["page_sources"]) == 3 and res["page_count"] == 4     # as before
 
 
 def test_an_overlay_whose_rendering_repairs_the_file_is_an_error_not_a_traceback(

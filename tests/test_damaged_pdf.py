@@ -145,6 +145,7 @@ def test_invalid_pdf_error_is_a_value_error():
     with pytest.raises(st.InvalidPdfError) as raised:
         st.detect_pdf(b"not a pdf")
     assert isinstance(raised.value, ValueError)
+    assert not isinstance(raised.value, RuntimeError)
     assert isinstance(raised.value.__cause__, _document.Unreadable)
 
 

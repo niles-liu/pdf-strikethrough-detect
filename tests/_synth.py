@@ -84,6 +84,19 @@ def _reopen(doc):
     return pymupdf.open("pdf", doc.tobytes())
 
 
+def ours(obj):
+    """A document or page a test built in PyMuPDF, as the package's own: since 0.15.0 the package
+    takes no PyMuPDF object, so the document is saved and opened with ``open_pdf`` (a page comes
+    back as the same page of it). Anything else (bytes, a path, the package's own) is returned as
+    it is. Goes when the fixtures stop being built in PyMuPDF."""
+    import pdf_strikethrough as st
+    if isinstance(obj, pymupdf.Page):
+        return st.open_pdf(obj.parent.tobytes())[obj.number]
+    if isinstance(obj, pymupdf.Document):
+        return st.open_pdf(obj.tobytes())
+    return obj
+
+
 # ----------------------------------------------------------------- results
 
 def _final_chars(res):

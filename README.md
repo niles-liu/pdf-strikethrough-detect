@@ -29,13 +29,10 @@ res["markdown"]       # deletions as ~~struck~~
 ```bash
 pip install pdf-strikethrough-detect
 pip install "pdf-strikethrough-detect[rapidocr]"    # free OCR for scans, no system binary
-pip install "pdf-strikethrough-detect[markdown]"    # clean_markdown() via pymupdf4llm
 pip install "pdf-strikethrough-detect[tesseract]"   # word-level OCR (needs the tesseract binary)
-pip install "pdf-strikethrough-detect[torch]"       # a .pt model fallback (training: + onnx)
 ```
 
-The model (~318 KB) ships in the wheel and runs on ONNX Runtime on the CPU. On Python 3.11+
-`[markdown]` installs PyMuPDF 2.0; to stay below 2.0 there, install `pymupdf4llm<2` instead.
+The model (~318 KB) ships in the wheel and runs on ONNX Runtime on the CPU.
 
 ## Born-digital PDFs
 
@@ -45,19 +42,18 @@ no model. Pick the detector with `method=`:
 | `method=` | Reads | Gives |
 |---|---|---|
 | `"vector"` (default) | stroke geometry, and U+0336 overlay characters (`o̶f̶`) | exact partial spans, stroke color and width |
-| `"flag"` | MuPDF's strikeout flag | also font-attribute strikes |
 | `"annot"` | `/StrikeOut` annotations | the redline's author and dates |
-| `"both"` | all three | the most recall |
+| `"both"` | the two together | the vector records, plus words struck only by an annotation, with each annotation's author and dates |
 
 A word counts as fully struck only when every character is, so in `~~December~~May` the `May`
 stays in `clean_text`; `chars` and `char_span` give the struck characters. `bbox_frac` is in
 fractions of the rendered page. Every record key is a `TypedDict` in `pdf_strikethrough.types`.
 
-**Accuracy.** On 10 public redline PDFs (federal and California regulatory redlines and a
-municipal code, 55.7k struck words), 99.8% of vector detections are confirmed by MuPDF's
-strikeout flag (99.6 to 100% per document), and the flag finds 1.3% more words. The flag can
-also include the letter right after a strike when no space follows (`DecemberM` of `DecemberMay`),
-more often under PyMuPDF 2.0; `vector` and `both` stop at `December`.
+**Accuracy.** Measured with 0.14.2, which could also read MuPDF's strikeout flag: on 10 public
+redline PDFs (federal and California regulatory redlines and a municipal code, 55.7k struck words),
+99.8% of vector detections were confirmed by that flag (99.6 to 100% per document;
+[the script, at v0.14.2](https://github.com/niles-liu/pdf-strikethrough-detect/blob/v0.14.2/benchmarks/confirmation_rate.py)).
+0.15.0 no longer reads the flag.
 
 **Garbled text layers.** Some PDFs map glyphs to the wrong characters: Word's Cambria Math
 equations read `·(0.955) −` as `⋅ሺ0.955ሻെ`. `detect_pdf` lists such words in
@@ -66,9 +62,6 @@ and issues one `GarbledTextWarning`. `on_garbled="drop"` (CLI `--on-garbled drop
 of the text. Not caught: a broken map that gives Latin, Greek or Cyrillic letters or U+FFFD, or
 one that gives only letters of a single script in a non-math font, since that reads like real
 text.
-
-`clean_markdown()` (needs `[markdown]`) keeps pymupdf4llm's layout, but it reads MuPDF's flag, not
-the vector strokes, and covers born-digital pages only: `help(st.clean_markdown)`.
 
 ## Scanned pages and images
 
@@ -294,8 +287,9 @@ The top-level package (`import pdf_strikethrough as st`) exports these names, pl
 
 | Group | Names |
 |---|---|
-| High-level | `strikethroughs_in_pdf`, `clean_markdown`, `provenance_text`, `render_text`, `detect_pdf`, `detect_image_file`, `detect_scanned_image`, `strikethroughs_in_docx`, `open_pdf`, `render_page_gray`, `render_overlay`, `save_overlays` |
-| Native detectors | `native_page_strikes`, `native_flag_strikes`, `native_annot_strikes`, `native_doc_strikes`, `page_strikes`, `native_markdown`, `strip_struck_markdown` |
+| High-level | `strikethroughs_in_pdf`, `provenance_text`, `render_text`, `detect_pdf`, `detect_image_file`, `detect_scanned_image`, `strikethroughs_in_docx`, `open_pdf`, `render_page_gray`, `render_overlay`, `save_overlays` |
+| Documents and pages | `Document` (what `open_pdf` returns), `Page` (its pages) |
+| Native detectors | `native_page_strikes`, `native_annot_strikes`, `native_doc_strikes`, `page_strikes` |
 | Scanned geometry + classifier | `strike_lines`, `ink_mask`, `to_gray_u8`, `analyze_scanned_page`, `ScanConfig`, `classify_page_source`, `apply_cnn_verdict` |
 | CNN | `score_word`, `score_crops`, `std_crop`, `word_crop_px`, `verdict_of`, `get_model_meta`, `ensure_model` |
 | Active learning + calibration | `dump_crops`, `pdf_strikethrough.calibration` (`threshold_for_recall`, `threshold_for_precision`, `conformal_threshold`, `pr_curve`) |
@@ -322,5 +316,5 @@ don't recognize. The telemetry report has its own `telemetry_version` under the 
 MIT, for this package's own code.
 
 It depends on [PyMuPDF](https://github.com/pymupdf/PyMuPDF), which is licensed under the GNU AGPL
-v3.0 or commercially by Artifex; so is pymupdf4llm, used by the optional `markdown` extra. Using this
-package in a closed-source product or a hosted service may require a PyMuPDF commercial license.
+v3.0 or commercially by Artifex. Using this package in a closed-source product or a hosted service
+may require a PyMuPDF commercial license.

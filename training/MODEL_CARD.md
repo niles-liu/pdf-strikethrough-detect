@@ -58,7 +58,7 @@ struck words, each `sha256`-pinned). Reproduce with `benchmarks/scanned_recovery
 |---|---|---|
 | Scanned-path strike recovery (RapidOCR) | **97.3%** | `scanned_recovery.py`, 3 docs / 24 pages / 2,170 known strikes |
 | Scanned-path strike recovery (Azure DI) | **97.9%** with `confidence_free()`; 95.2% with the default DI calibration | same harness, Azure Document Intelligence words |
-| Native vector detections independently confirmed by the flag signal | 99.8% | `confirmation_rate.py` (context; native path, not this model) |
+| Native vector detections independently confirmed by the flag signal | 99.8% | `confirmation_rate.py` at v0.14.2 (context; native path, not this model; 0.15.0 no longer reads the flag) |
 
 The two scanned-path figures measure the whole pipeline (stroke geometry, OCR words and this model
 together), not the model on its own. Whether these documents overlap the model's training data is

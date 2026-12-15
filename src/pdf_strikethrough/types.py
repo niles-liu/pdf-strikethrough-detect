@@ -2,7 +2,7 @@
 and annotated against. These are the *documented* keys; the dicts are plain ``dict`` at runtime
 (no validation, no cost), and ``total=False`` throughout because the key set is tier-dependent:
 
-  native  (tier 'vector' / 'flag' / 'annot')  ->  carries ``coverage``; no CNN fields
+  native  (tier 'vector' / 'annot')  ->  carries ``coverage``; no CNN fields
   scanned (tier 'auto' / 'review')  ->  carries ``score`` + ``cnn_prob`` (+ ``cnn_agrees`` on
                                         auto records); ``conf`` is the OCR confidence
 
@@ -24,7 +24,7 @@ SCHEMA_VERSION = 1
 BBoxFrac = Tuple[float, float, float, float]
 # (start, end) character offsets into ``text`` that the strike covers.
 CharSpan = Tuple[int, int]
-Tier = Literal["vector", "flag", "annot", "auto", "review", "weak", "docx"]
+Tier = Literal["vector", "annot", "auto", "review", "weak", "docx"]
 Verdict = Literal["struck", "clean", "unsure"]
 
 
@@ -43,7 +43,7 @@ class StruckWord(TypedDict, total=False):
     # native only
     coverage: float              # vector: fraction of the word's width the stroke spans (with
                                  # U+0336 overlays, that its struck characters' boxes span);
-                                 # flag/annot: fraction of its characters that are struck
+                                 # annot: fraction of its characters that are struck
     garbled: bool                # present (True) when a broken character map garbled the word:
                                  # `text` and `chars` are not what the page shows
     # native 'vector' only: forensics from the dominant contributing stroke (absent when

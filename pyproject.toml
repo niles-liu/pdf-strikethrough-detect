@@ -55,21 +55,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# clean_markdown(). PyMuPDF 2.0 ships the pymupdf4llm module itself, and pymupdf4llm 2.0 is an
-# empty placeholder: beside a PyMuPDF below 2.0 it installs no module at all. 2.0 needs Python
-# 3.11, so 3.10 takes a real pymupdf4llm (<2; >=0.0.22 introduced ~~ strike spans, >=0.0.27
-# matches the pymupdf>=1.26 base floor) and 3.11+ takes PyMuPDF 2.0.
-# On 3.11+ the placeholder is named too, so the extra keeps installing a pymupdf4llm distribution
-# if a later PyMuPDF stops depending on it.
-# pymupdf4llm 1.27.2.1 to 1.27.2.3 and 1.28.0 pin pymupdf_layout releases licensed Polyform
-# Noncommercial (not AGPL), so they are excluded; 1.28.2's layout is AGPL or commercial again.
-markdown = ["pymupdf4llm>=0.0.27,<2,!=1.27.*,!=1.28.0; python_version < '3.11'",
-            "pymupdf>=2.0; python_version >= '3.11'",
-            "pymupdf4llm>=2.0; python_version >= '3.11'"]
 rapidocr = ["rapidocr>=3.2", "onnxruntime>=1.18"]   # free, pip-only scanned-word OCR backend
                                                     # (>=3.2: nested word_results shape)
 tesseract = ["pytesseract>=0.3.10"]    # needs the tesseract system binary too
-torch = ["torch>=2.0"]                 # optional .pt fallback for the CNN
 dev = ["pytest>=7.0", "ruff==0.17.5"]   # tests + the linter CONTRIBUTING/CI run (pinned == CI)
 
 [project.scripts]

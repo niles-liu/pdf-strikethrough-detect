@@ -3,20 +3,20 @@
 The rest of the package reads a page through :class:`Page`, which gives it MuPDF's data shapes
 (``get_text`` words and rawdict, ``get_drawings``, the paint log and the text trace) as plain
 values: tuples, numbers, strings, dicts and lists of them, and the :class:`Point`, :class:`Rect`
-and :class:`Quad` here, never a library object. A function of the public API that is handed a
-library page wraps it with :func:`page`.
+and :class:`Quad` here, never a library object. The public API's own types (``_pages.Document``
+and ``_pages.Page``) wrap :class:`Doc` and :class:`Page`; :func:`public_doc` and
+:func:`public_page` unwrap them where a public function takes one, and refuse a library object.
 """
 from __future__ import annotations
 
-import contextlib
 import os
 import re
-import sys
 import threading
 from typing import NamedTuple
 
 import pymupdf
 
+from . import _pages
 from ._document import BrokenTree, NeedsPassword, Unreadable  # noqa: F401  (detect catches them)
 
 # Which library reads the text side (words, rawdict, dict, font names): "mupdf", or "pdfium"
@@ -154,8 +154,6 @@ class _Pdfium:
 
 # One character pass at a time while PyMuPDF's process-wide quad-corrections switch is flipped.
 _QUAD_LOCK = threading.Lock()
-
-STRIKEOUT_FLAG = pymupdf.mupdf.FZ_STEXT_STRIKEOUT     # a span's char_flags bit (strikeout_dict)
 
 
 class Page:
@@ -316,14 +314,6 @@ class Page:
             return self._layer().text_dict()
         return self._p.get_text("dict", flags=pymupdf.TEXTFLAGS_WORDS)
 
-    def strikeout_dict(self):
-        """``get_text("dict")`` with styles and vectors collected, so a span MuPDF judges struck
-        has STRIKEOUT_FLAG in its ``char_flags``."""
-        if isinstance(self._p, _PageRef):
-            raise NotImplementedError("MuPDF's strikeout flag needs a document MuPDF opened")
-        flags = pymupdf.TEXTFLAGS_DICT | pymupdf.TEXT_COLLECT_STYLES | pymupdf.TEXT_COLLECT_VECTORS
-        return self._p.get_text("dict", flags=flags)
-
     def font_names(self):
         """The base font name of each font the page uses."""
         if TEXT_LIBRARY == "pdfium":
@@ -418,9 +408,43 @@ class Page:
 
 
 def page(obj):
-    """`obj` as a :class:`Page`: one already is; a library page (one a caller of the public API
-    passes) is wrapped."""
-    return obj if isinstance(obj, Page) else Page(obj)
+    """`obj` as a :class:`Page`: one already is; the public type's (``_pages.Page``) is unwrapped;
+    a library page is wrapped (the package's own tests hand them in)."""
+    if isinstance(obj, Page):
+        return obj
+    if isinstance(obj, _pages.Page):
+        return obj._backend_page()
+    return Page(obj)
+
+
+def _from_pymupdf(obj):
+    """Whether `obj` is a PyMuPDF object (judged by its type's module, so PyMuPDF need not be
+    installed)."""
+    return type(obj).__module__.partition(".")[0] in ("pymupdf", "fitz")
+
+
+def public_page(obj):
+    """For a public function that takes a page: the :class:`Page` behind `obj`, a ``_pages.Page``
+    (or one of these, from the package's own calls). TypeError for anything else, with how to
+    move on from a PyMuPDF page."""
+    if isinstance(obj, Page):
+        return obj
+    if isinstance(obj, _pages.Page):
+        return obj._backend_page()
+    if _from_pymupdf(obj):
+        raise TypeError("pdf_strikethrough no longer takes a PyMuPDF page (since 0.15.0): open "
+                        "the PDF with pdf_strikethrough.open_pdf(doc.tobytes()) and pass its pages")
+    raise TypeError(f"expected a page of a document pdf_strikethrough.open_pdf() opened, not "
+                    f"{type(obj).__name__}")
+
+
+def pymupdf_document_error(obj):
+    """The TypeError for a PyMuPDF document handed to a public function, or None for anything
+    else."""
+    if not _from_pymupdf(obj):
+        return None
+    return TypeError("pdf_strikethrough no longer takes a PyMuPDF document (since 0.15.0): pass "
+                     "its bytes, doc.tobytes(), or the file's path")
 
 
 FileDataError = pymupdf.FileDataError     # the library's error for a file it cannot read
@@ -623,9 +647,23 @@ class Doc:
 
 
 def doc(obj):
-    """`obj` as a :class:`Doc`: one already is; a library document (one a caller of the public
-    API passes) is wrapped."""
-    return obj if isinstance(obj, Doc) else Doc(obj)
+    """`obj` as a :class:`Doc`: one already is; the public type's (``_pages.Document``) is
+    unwrapped; a library document is wrapped (the package's own tests hand them in)."""
+    if isinstance(obj, Doc):
+        return obj
+    if isinstance(obj, _pages.Document):
+        return obj._doc
+    return Doc(obj)
+
+
+def public_doc(obj):
+    """For a public function that takes an open document: the :class:`Doc` behind `obj`, a
+    ``_pages.Document`` (or one of these, from the package's own calls). TypeError for anything
+    else."""
+    if isinstance(obj, (Doc, _pages.Document)):
+        return doc(obj)
+    raise pymupdf_document_error(obj) or TypeError(
+        f"expected a document pdf_strikethrough.open_pdf() opened, not {type(obj).__name__}")
 
 
 class _PageRef:
@@ -732,58 +770,3 @@ def small_glyph_heights():
     if TEXT_LIBRARY == "pdfium":
         return False
     return pymupdf.TOOLS.set_small_glyph_heights()
-
-
-def library_version():
-    """(major, minor, patch) of the installed PyMuPDF binding, or None if it cannot be parsed. A
-    missing patch reads as 0 (PyMuPDF 2.0 reports "2.0"); anything after the third number is
-    ignored."""
-    raw = getattr(pymupdf, "VersionBind", None) or getattr(pymupdf, "__version__", "")
-    m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", str(raw))
-    return tuple(int(g or 0) for g in m.groups()) if m else None
-
-
-# One pymupdf4llm call at a time: _stdout_to_stderr() switches process-wide streams, and two calls
-# that overlapped would each restore what the other switched in, leaving stdout on stderr for good.
-# PyMuPDF is not thread-safe either, so this costs no real parallelism.
-_MARKDOWN_LOCK = threading.Lock()
-
-
-@contextlib.contextmanager
-def _stdout_to_stderr():
-    """Send what pymupdf4llm prints to stderr instead of stdout while it runs. On PyMuPDF 2.0 its
-    layout parser ends every call with a "=== Document parser messages ===" banner ("RapidOCR is
-    missing" without RapidOCR, "Using RapidOCR" with it), written with print() and
-    pymupdf.message(), and older releases print a hint on their first call; a library call must not
-    write to its caller's stdout. pymupdf.message() writes to the stream PyMuPDF captured at import,
-    so redirecting sys.stdout alone misses it; that stream is switched only while it is still the
-    default, so a caller who routed PyMuPDF's messages elsewhere keeps that, and only to a stderr
-    with the flush() set_messages() asserts on. Both switches are process-wide while they last:
-    callers hold _MARKDOWN_LOCK."""
-    prev = getattr(pymupdf, "_g_out_message", None)     # PyMuPDF has no public getter
-    swap = (prev is not None and hasattr(sys.stderr, "flush")
-            and (prev is sys.stdout or prev is sys.__stdout__))
-    if swap:
-        pymupdf.set_messages(stream=sys.stderr)
-    try:
-        with contextlib.redirect_stdout(sys.stderr):
-            yield
-    finally:
-        if swap:
-            pymupdf.set_messages(stream=prev)
-
-
-def markdown(doc):
-    """pymupdf4llm's markdown for the whole document (struck spans as ~~text~~). Requires the
-    ``[markdown]`` extra; anything pymupdf4llm prints goes to stderr, and calls from several
-    threads run one at a time."""
-    if isinstance(doc, _Opened):
-        raise NotImplementedError("pymupdf4llm's markdown needs a document MuPDF opened")
-    with _MARKDOWN_LOCK, _stdout_to_stderr():
-        try:
-            import pymupdf4llm
-        except ImportError as e:
-            raise ImportError(
-                "native_markdown/clean_markdown require the [markdown] extra: "
-                'pip install "pdf-strikethrough-detect[markdown]"') from e
-        return pymupdf4llm.to_markdown(doc, show_progress=False)

@@ -159,7 +159,8 @@ Steps 1 and 2 are also how a "contribute a failing page" bug report becomes trai
   its meta stay. An export stopped after the replace leaves the new ONNX without a usable meta
   (none, or a partly written one, which the loader refuses), never beside the old meta.
 - **Dev-only dependencies.** Training needs `torch`, and exporting needs `onnx`, which torch's ONNX
-  exporter imports (`pip install torch onnx`; the script checks for both before it trains). The
-  package itself runs on ONNX Runtime with no torch dependency.
+  exporter imports (`pip install torch --index-url https://download.pytorch.org/whl/cpu` for the CPU build, then
+  `pip install onnx`; the script checks for both before it trains). The package itself runs on
+  ONNX Runtime with no torch dependency.
 - **A meaningful model needs a real corpus.** A handful of crops from one PDF will overfit: this
   is the pipeline, not a substitute for collecting a labeled set.

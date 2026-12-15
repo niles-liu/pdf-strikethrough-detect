@@ -8,7 +8,7 @@ from PIL import Image
 
 import pdf_strikethrough as st
 from pdf_strikethrough.ocr import Word
-from _synth import _mixed_native_scanned_pdf, _redline_image_png, _synthetic_native_pdf
+from _synth import _mixed_native_scanned_pdf, _redline_image_png, _synthetic_native_pdf, ours
 
 
 # ------------------------------------------------------------------------- fixtures
@@ -74,7 +74,7 @@ def test_detect_pdf_words_by_page_routes_and_defaults_confidence_free(monkeypatc
         seen["words"], seen["gating"] = words, config.confidence_gating
         return []
     monkeypatch.setattr(D, "detect_scanned_image", fake_scanned)
-    st.detect_pdf(doc, words_by_page={1: supplied}, pages=[1])
+    st.detect_pdf(ours(doc), words_by_page={1: supplied}, pages=[1])
     assert seen["words"] is supplied              # routed the supplied words (no ocr backend)
     assert seen["gating"] is False                # confidence-free default
     doc.close()
@@ -163,7 +163,7 @@ def test_docx_bad_input_raises():
 
 def test_provenance_text_marks_and_merges_passages():
     doc = _synthetic_native_pdf()                         # strikes consecutive 'deleted text'
-    res = st.detect_pdf(doc, method="vector")
+    res = st.detect_pdf(ours(doc), method="vector")
     prov = st.provenance_text(res)
     assert "[deleted: deleted text]" in prov              # a passage merges to one marker
     assert "keep this" in prov and "here" in prov

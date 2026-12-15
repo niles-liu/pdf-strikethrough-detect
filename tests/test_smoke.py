@@ -3,7 +3,7 @@ import numpy as np
 import pdf_strikethrough as st
 from pdf_strikethrough.ocr import Word
 from pdf_strikethrough.scanned import ScanConfig
-from _synth import _mixed_native_scanned_pdf, _synthetic_native_pdf
+from _synth import _mixed_native_scanned_pdf, _synthetic_native_pdf, ours
 
 
 def test_model_loads():
@@ -76,25 +76,11 @@ def test_partial_strike_wraps_only_struck_chars():
     assert md.mark_word("semi-monthly", rec) == "~~semi-~~monthly"
 
 
-def test_native_vector_flag_and_both_on_synthetic_pdf():
+def test_native_vector_and_both_on_synthetic_pdf():
     doc = _synthetic_native_pdf()
-    assert sorted(r["text"] for r in st.native_page_strikes(doc[0], 0)) == ["deleted", "text"]
-    assert sorted(r["text"] for r in st.native_flag_strikes(doc[0], 0)) == ["deleted", "text"]
-    both = st.page_strikes(doc[0], 0, "both")
+    assert sorted(r["text"] for r in st.native_page_strikes(ours(doc[0]), 0)) == ["deleted", "text"]
+    both = st.page_strikes(ours(doc[0]), 0, "both")
     assert sorted(r["text"] for r in both) == ["deleted", "text"]   # union dedups, no doubles
-    doc.close()
-
-
-def test_native_words_arg_equivalent_to_extracting():
-    """Passing words= yields records identical to letting the detector extract them itself,
-    for vector, flag, and both."""
-    doc = _synthetic_native_pdf()
-    page = doc[0]
-    words = page.get_text("words")
-    assert st.native_page_strikes(page, 0) == st.native_page_strikes(page, 0, words=words)
-    assert st.native_flag_strikes(page, 0) == st.native_flag_strikes(page, 0, words=words)
-    for method in ("vector", "flag", "both"):
-        assert st.page_strikes(page, 0, method) == st.page_strikes(page, 0, method, words=words)
     doc.close()
 
 
@@ -114,7 +100,7 @@ def test_detect_pdf_extracts_words_once_per_native_page(monkeypatch):
         return orig(self, *a, **k)
 
     monkeypatch.setattr(pymupdf.Page, "get_text", counting)
-    res = st.detect_pdf(doc, method="both")
+    res = st.detect_pdf(ours(doc), method="both")
     assert res["n_struck_final"] == 2
     assert calls["words"] == 2      # classify (1) + one threaded per-page extraction (1)
     doc.close()
@@ -122,7 +108,7 @@ def test_detect_pdf_extracts_words_once_per_native_page(monkeypatch):
 
 def test_detect_pdf_native_end_to_end():
     doc = _synthetic_native_pdf()
-    res = st.detect_pdf(doc, method="both")
+    res = st.detect_pdf(ours(doc), method="both")
     assert res["page_sources"] == ["native"]
     assert res["n_struck_final"] == 2
     assert res["markdown"] == "keep this ~~deleted~~ ~~text~~ here"
@@ -135,7 +121,7 @@ def test_strikethroughs_in_pdf_accepts_bytes_and_methods():
     doc = _synthetic_native_pdf()
     pdf_bytes = doc.tobytes()
     doc.close()
-    for method in ("vector", "flag", "both"):
+    for method in ("vector", "both"):
         recs = st.strikethroughs_in_pdf(pdf_bytes, method=method)
         assert sorted(r["text"] for r in recs) == ["deleted", "text"], method
 
@@ -223,16 +209,18 @@ def test_acrobat_strikeout_annotation_is_detected():
     `method='annot'` reads the annotations themselves."""
     for update in (True, False):
         doc, page = _strikeout_annot_doc(update=update)
+        page = ours(page)
         assert sorted(r["text"] for r in st.native_page_strikes(page, 0)) == ["deleted"], update
-        assert sorted(r["text"] for r in st.native_flag_strikes(page, 0)) == ["deleted"], update
+        assert sorted(r["text"] for r in st.native_annot_strikes(page, 0)) == ["deleted"], update
         doc.close()
 
 
 def test_hidden_strikeout_annotation_is_not_detected():
     """A hidden /StrikeOut annotation paints no ink, so it must not be reported."""
     doc, page = _strikeout_annot_doc(update=True, hidden=True)
+    page = ours(page)
     assert st.native_page_strikes(page, 0) == []
-    assert st.native_flag_strikes(page, 0) == []
+    assert st.native_annot_strikes(page, 0) == []
     doc.close()
 
 
@@ -275,10 +263,10 @@ def test_rotated_page_bbox_in_unit_range():
     page.set_rotation(90)
     rot = fitz.open("pdf", doc.tobytes())
     doc.close()
-    recs = st.strikethroughs_in_pdf(rot)
+    recs = st.strikethroughs_in_pdf(ours(rot))
     assert [x["text"] for x in recs] == ["gone"]
     assert all(0.0 <= v <= 1.0 for x in recs for v in x["bbox_frac"])
-    res = st.detect_pdf(rot)
+    res = st.detect_pdf(ours(rot))
     assert "~~gone~~" in res["markdown"] and "gone" not in res["clean_text"]
     rot.close()
 
@@ -292,7 +280,7 @@ def test_sparse_native_page_not_dropped():
     words = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}
     r = words["delete"]
     page.draw_line(fitz.Point(r.x0, (r.y0 + r.y1) / 2), fitz.Point(r.x1, (r.y0 + r.y1) / 2))
-    res = st.detect_pdf(doc)
+    res = st.detect_pdf(ours(doc))
     assert res["page_sources"] == ["native"]
     assert res["n_struck_final"] == 1 and res["clean_text"] == "this now"
     doc.close()
@@ -421,13 +409,13 @@ def test_invisible_stroke_is_not_a_strike():
                    fitz.Point(rd.x1, (rd.y0 + rd.y1) / 2), width=1.0)
     page.draw_line(fitz.Point(rt.x0, (rt.y0 + rt.y1) / 2),          # white, invisible
                    fitz.Point(rt.x1, (rt.y0 + rt.y1) / 2), width=1.0, color=(1, 1, 1))
-    assert sorted(r["text"] for r in st.native_page_strikes(page, 0)) == ["deleted"]
+    assert sorted(r["text"] for r in st.native_page_strikes(ours(page), 0)) == ["deleted"]
     doc.close()
 
 
-def test_flag_grazing_overshoot_does_not_flag_neighbor():
-    """A strike over one word overshooting a little into the next used to emit a spurious 1-char
-    partial on the neighbor via the flag path (and 'both' kept it); the grazing guard drops it."""
+def test_grazing_overshoot_does_not_strike_the_neighbor():
+    """A strike over one word that overshoots a little into the next strikes only the one word,
+    in 'both' too."""
     import pymupdf as fitz
     doc = fitz.open()
     page = doc.new_page(width=500, height=200)
@@ -437,8 +425,7 @@ def test_flag_grazing_overshoot_does_not_flag_neighbor():
     ym = (rd.y0 + rd.y1) / 2
     page.draw_line(fitz.Point(rd.x0, ym),
                    fitz.Point(rt.x0 + 0.10 * (rt.x1 - rt.x0), ym), width=1.0)   # ~10% overshoot
-    assert sorted(r["text"] for r in st.native_flag_strikes(page, 0)) == ["deleted"]
-    assert sorted(r["text"] for r in st.page_strikes(page, 0, "both")) == ["deleted"]
+    assert sorted(r["text"] for r in st.page_strikes(ours(page), 0, "both")) == ["deleted"]
     doc.close()
 
 
@@ -476,8 +463,8 @@ def test_full_bleed_background_image_page_is_native():
     words = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}
     r = words["deleted"]
     page.draw_line(fitz.Point(r.x0, (r.y0 + r.y1) / 2), fitz.Point(r.x1, (r.y0 + r.y1) / 2))
-    assert st.classify_page_source(page) == "native"
-    res = st.detect_pdf(doc)
+    assert st.classify_page_source(ours(page)) == "native"
+    res = st.detect_pdf(ours(doc))
     assert res["page_sources"] == ["native"] and res["n_struck_final"] == 1
     doc.close()
 
@@ -493,7 +480,7 @@ def test_repeated_image_does_not_inflate_coverage():
     for x in (50, 250, 450):                            # 3 copies of one small logo (~same area 3x)
         page.insert_image(fitz.Rect(x, 40, x + 120, 160), pixmap=pix)
     page.insert_text((72, 400), "plenty of real body text here", fontsize=12)
-    assert st.classify_page_source(page) == "native"
+    assert st.classify_page_source(ours(page)) == "native"
     doc.close()
 
 
@@ -504,9 +491,9 @@ def test_partial_di_result_with_skip_does_not_raise():
     pix = doc[0].get_pixmap(dpi=72)
     scan = doc.new_page(width=595, height=842)
     scan.insert_image(scan.rect, pixmap=pix)
-    assert st.classify_page_source(doc[1]) == "scanned"
+    assert st.classify_page_source(ours(doc[1])) == "scanned"
     di = {"pages": [{"width": 1, "height": 1, "words": []}]}     # covers page 0 only
-    res = st.detect_pdf(doc, di_result=di, on_missing_ocr="skip")
+    res = st.detect_pdf(ours(doc), di_result=di, on_missing_ocr="skip")
     assert res["n_struck_final"] == 2 and res["warnings"]
     doc.close()
 
@@ -544,9 +531,9 @@ def test_authenticated_encrypted_pdf_detects():
     doc.close()
     enc = fitz.open("pdf", data)
     assert enc.needs_pass and enc.authenticate("secret") and not enc.is_encrypted
-    res = st.detect_pdf(enc)
+    res = st.detect_pdf(ours(enc))
     assert res["n_struck_final"] == 2
-    assert sorted(r["text"] for r in st.strikethroughs_in_pdf(enc)) == ["deleted", "text"]
+    assert sorted(r["text"] for r in st.strikethroughs_in_pdf(ours(enc))) == ["deleted", "text"]
     enc.close()
 
 
@@ -556,13 +543,13 @@ def test_missing_ocr_skip_keeps_native_results():
     pix = doc[0].get_pixmap(dpi=72)                    # add a scanned (image-only) page
     scan = doc.new_page(width=595, height=842)
     scan.insert_image(scan.rect, pixmap=pix)
-    assert st.classify_page_source(doc[1]) == "scanned"
+    assert st.classify_page_source(ours(doc[1])) == "scanned"
     try:
-        st.detect_pdf(doc)
+        st.detect_pdf(ours(doc))
         assert False, "expected OcrRequiredError with on_missing_ocr='raise'"
     except st.OcrRequiredError:
         pass
-    res = st.detect_pdf(doc, on_missing_ocr="skip")
+    res = st.detect_pdf(ours(doc), on_missing_ocr="skip")
     assert res["n_struck_final"] == 2 and res["warnings"]
     doc.close()
 
@@ -592,10 +579,10 @@ def test_strikethroughs_in_pdf_warns_on_scanned():
     through detect_pdf(ocr=...)."""
     import warnings
     doc = _mixed_native_scanned_pdf()
-    assert st.classify_page_source(doc[1]) == "scanned"
+    assert st.classify_page_source(ours(doc[1])) == "scanned"
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
-        out = st.strikethroughs_in_pdf(doc)
+        out = st.strikethroughs_in_pdf(ours(doc))
     assert sorted(r["text"] for r in out) == ["deleted", "text"]      # native page still detected
     assert rec and "scanned" in str(rec[0].message)
     doc.close()
@@ -606,7 +593,7 @@ def test_strikethroughs_in_pdf_no_warning_when_all_native():
     doc = _synthetic_native_pdf()
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
-        st.strikethroughs_in_pdf(doc)
+        st.strikethroughs_in_pdf(ours(doc))
     assert not rec, [str(w.message) for w in rec]
     doc.close()
 
@@ -630,7 +617,7 @@ def test_detect_pdf_pages_subset_and_progress():
     the result carries a `pages` key aligned to page_sources, and page_count stays the full doc."""
     doc = _three_page_native_pdf()
     seen = []
-    res = st.detect_pdf(doc, pages=[0, 2], progress=lambda d, t, p: seen.append((d, t, p)))
+    res = st.detect_pdf(ours(doc), pages=[0, 2], progress=lambda d, t, p: seen.append((d, t, p)))
     assert res["pages"] == [0, 2]
     assert res["page_sources"] == ["native", "native"]
     assert res["page_count"] == 3                       # full doc, not the subset size
@@ -642,7 +629,7 @@ def test_detect_pdf_pages_subset_and_progress():
 
 def test_detect_pdf_pages_negative_index_and_dedup():
     doc = _three_page_native_pdf()
-    res = st.detect_pdf(doc, pages=[-1, -1, 2])         # -1 == 2; duplicates collapse
+    res = st.detect_pdf(ours(doc), pages=[-1, -1, 2])         # -1 == 2; duplicates collapse
     assert res["pages"] == [2]
     doc.close()
 
@@ -651,7 +638,7 @@ def test_detect_pdf_pages_out_of_range_raises():
     doc = _three_page_native_pdf()
     for bad in ([9], [-9]):
         try:
-            st.detect_pdf(doc, pages=bad)
+            st.detect_pdf(ours(doc), pages=bad)
             assert False, f"expected IndexError for pages={bad}"
         except IndexError:
             pass
@@ -661,7 +648,7 @@ def test_detect_pdf_pages_out_of_range_raises():
 def test_detect_pdf_no_pages_key_when_full():
     """Backward compat: without pages=, the result has no `pages` key and page_sources spans all."""
     doc = _three_page_native_pdf()
-    res = st.detect_pdf(doc)
+    res = st.detect_pdf(ours(doc))
     assert "pages" not in res
     assert len(res["page_sources"]) == 3
     doc.close()
@@ -734,7 +721,7 @@ def test_detect_result_shares_the_cli_schema_version():
     from pdf_strikethrough import __main__ as cli
     from pdf_strikethrough.types import SCHEMA_VERSION
     doc = _three_page_native_pdf()
-    assert st.detect_pdf(doc)["schema_version"] == SCHEMA_VERSION == cli.SCHEMA_VERSION
+    assert st.detect_pdf(ours(doc))["schema_version"] == SCHEMA_VERSION == cli.SCHEMA_VERSION
     doc.close()
 
 
@@ -800,14 +787,14 @@ def test_detect_pdf_method_alias_deprecated_but_honored():
     doc = _synthetic_native_pdf()
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
-        res = st.detect_pdf(doc, native_method="both")
+        res = st.detect_pdf(ours(doc), native_method="both")
     assert res["n_struck_final"] == 2
     assert any(issubclass(w.category, DeprecationWarning) for w in rec), (
         [str(w.message) for w in rec])
     # method= is the new name and takes the same values
-    assert st.detect_pdf(doc, method="vector")["n_struck_final"] == 2
+    assert st.detect_pdf(ours(doc), method="vector")["n_struck_final"] == 2
     try:
-        st.detect_pdf(doc, method="vector", native_method="flag")
+        st.detect_pdf(ours(doc), method="vector", native_method="flag")
         assert False, "expected ValueError when method / native_method disagree"
     except ValueError:
         pass
@@ -824,7 +811,7 @@ def test_vector_records_carry_stroke_color_and_width():
     r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
     ym = (r.y0 + r.y1) / 2
     page.draw_line(fitz.Point(r.x0, ym), fitz.Point(r.x1, ym), width=1.5, color=(1, 0, 0))
-    rec = st.native_page_strikes(page, 0)[0]
+    rec = st.native_page_strikes(ours(page), 0)[0]
     assert rec["stroke_color"] == (1.0, 0.0, 0.0)
     assert rec["stroke_width"] == 1.5
     doc.close()
@@ -840,7 +827,7 @@ def test_vector_filled_bar_reports_fill_color():
     r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
     ym = (r.y0 + r.y1) / 2
     page.draw_rect(fitz.Rect(r.x0, ym - 1, r.x1, ym + 1), fill=(0, 0, 1), color=(0, 0, 1))
-    rec = st.native_page_strikes(page, 0)[0]
+    rec = st.native_page_strikes(ours(page), 0)[0]
     assert rec["stroke_color"] == (0.0, 0.0, 1.0) and rec["stroke_width"] > 0
     doc.close()
 
@@ -857,7 +844,7 @@ def test_annot_pass_detects_with_forensics():
     a.set_info(title="J. Reviewer")
     a.set_colors(stroke=(1, 0, 0))
     a.update()
-    recs = st.native_annot_strikes(page, 0)
+    recs = st.native_annot_strikes(ours(page), 0)
     assert [x["text"] for x in recs] == ["deleted"]
     rec = recs[0]
     assert rec["tier"] == "annot" and rec["annot_author"] == "J. Reviewer"
@@ -868,7 +855,7 @@ def test_annot_pass_detects_with_forensics():
 def test_annot_pass_skips_hidden_annotation():
     """A hidden /StrikeOut annotation paints no ink, so the explicit pass must not report it."""
     doc, page = _strikeout_annot_doc(update=True, hidden=True)
-    assert st.native_annot_strikes(page, 0) == []
+    assert st.native_annot_strikes(ours(page), 0) == []
     doc.close()
 
 
@@ -880,11 +867,11 @@ def test_page_strikes_annot_method_and_both_union():
     page.insert_text((50, 100), "keep deleted text here", fontsize=12)
     r = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}["deleted"]
     page.add_strikeout_annot(r).update()
-    assert [x["text"] for x in st.page_strikes(page, 0, "annot")] == ["deleted"]
-    assert st.page_strikes(page, 0, "annot")[0]["tier"] == "annot"
-    assert sorted(x["text"] for x in st.page_strikes(page, 0, "both")) == ["deleted"]  # no dupes
+    assert [x["text"] for x in st.page_strikes(ours(page), 0, "annot")] == ["deleted"]
+    assert st.page_strikes(ours(page), 0, "annot")[0]["tier"] == "annot"
+    assert sorted(x["text"] for x in st.page_strikes(ours(page), 0, "both")) == ["deleted"]  # no dupes
     # end-to-end through detect_pdf
-    res = st.detect_pdf(doc, method="annot")
+    res = st.detect_pdf(ours(doc), method="annot")
     assert res["n_struck_final"] == 1 and res["words"][0]["tier"] == "annot"
     doc.close()
 
@@ -901,7 +888,7 @@ def test_both_grafts_annotation_forensics_onto_covering_record():
     a = page.add_strikeout_annot(r)
     a.set_info(title="Counsel")
     a.update()
-    recs = st.page_strikes(page, 0, "both")
+    recs = st.page_strikes(ours(page), 0, "both")
     assert [x["text"] for x in recs] == ["deleted"]           # single record, not duplicated
     assert recs[0]["annot_author"] == "Counsel"               # forensics grafted on
     doc.close()
@@ -910,7 +897,7 @@ def test_both_grafts_annotation_forensics_onto_covering_record():
 def test_page_strikes_rejects_unknown_method():
     doc = _synthetic_native_pdf()
     try:
-        st.page_strikes(doc[0], 0, "nope")
+        st.page_strikes(ours(doc[0]), 0, "nope")
         assert False, "expected ValueError for an unknown method"
     except ValueError:
         pass
@@ -920,7 +907,7 @@ def test_page_strikes_rejects_unknown_method():
 def test_render_overlay_boxes_struck_pages():
     """render_overlay returns one RGB image per struck page, boxing every final record."""
     doc = _three_page_native_pdf()          # pages 0 and 2 struck, page 1 clean
-    pages = st.render_overlay(doc, dpi=100)
+    pages = st.render_overlay(ours(doc), dpi=100)
     assert [p["page"] for p in pages] == [0, 2]
     assert all(p["n_struck"] == 1 for p in pages)
     img = pages[0]["image"]
@@ -933,7 +920,7 @@ def test_render_overlay_empty_without_strikes():
     doc = fitz.open()
     page = doc.new_page(width=300, height=120)
     page.insert_text((40, 60), "nothing struck here", fontsize=12)
-    assert st.render_overlay(doc) == []
+    assert st.render_overlay(ours(doc)) == []
     doc.close()
 
 
@@ -989,6 +976,6 @@ def test_logger_has_null_handler_and_emits_debug(caplog):
     assert any(isinstance(h, logging.NullHandler) for h in handlers)
     doc = _synthetic_native_pdf()
     with caplog.at_level(logging.DEBUG, logger="pdf_strikethrough"):
-        st.detect_pdf(doc, method="vector")
+        st.detect_pdf(ours(doc), method="vector")
     assert any("source=native" in r.message or "detect_pdf" in r.message for r in caplog.records)
     doc.close()

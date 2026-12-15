@@ -7,7 +7,7 @@ import pytest
 
 import pdf_strikethrough as st
 from pdf_strikethrough import cnn, detect
-from _synth import _redline_image_png, _synthetic_native_pdf
+from _synth import _redline_image_png, _synthetic_native_pdf, ours
 
 META = {"p_hi": 0.85, "p_lo": 0.15}
 PROBS = [0.0, 0.1, 0.15, 0.5, 0.85, 0.9, 1.0, None]          # None: a crop too small to score
@@ -47,5 +47,5 @@ def test_final_is_true_exactly_when_the_verdict_is_struck(monkeypatch, config):
 def test_detected_records_keep_it():
     png, words = _redline_image_png()
     recs = (st.detect_image_file(png, words=words)["words"]
-            + st.detect_pdf(_synthetic_native_pdf())["words"])
+            + st.detect_pdf(ours(_synthetic_native_pdf()))["words"])
     assert recs and all(r["final"] == (r["verdict"] == "struck") for r in recs)
