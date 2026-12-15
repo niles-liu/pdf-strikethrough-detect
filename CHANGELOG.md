@@ -33,11 +33,6 @@ The API breaks. To move from 0.14:
   words only MuPDF's strikeout flag marked.
 - `InvalidPdfError` is a `ValueError` only, no longer a `pymupdf.FileDataError` (a `RuntimeError`).
 - Results keep `schema_version` 1: no record key changed, and no record has tier `"flag"` now.
-- README: the License section says that PyMuPDF, a required dependency, is licensed under the GNU
-  AGPL v3.0 or commercially by Artifex, as is pymupdf4llm for the `markdown` extra.
-- The `markdown` extra on Python 3.10 no longer accepts pymupdf4llm 1.27.x or 1.28.0: each pins a
-  pymupdf_layout release licensed Polyform Noncommercial, not AGPL. Fresh installs already took
-  1.28.2, which is unaffected.
 - PDFs are read and rendered with PDFium (through pypdfium2) and pypdf instead of PyMuPDF,
   following rules measured on PyMuPDF's output.
 - New required dependency: pypdfium2 5.15.2 or later, which reads and renders the pages. pypdfium2
@@ -68,6 +63,40 @@ The API breaks. To move from 0.14:
   keeps what it has read.
 - The `torch` extra: on Linux it installed NVIDIA's CUDA libraries. The model still loads from a
   `.pt` checkpoint when torch is installed.
+
+### Known differences from 0.14.2
+PDFs are read and rendered by PDFium and pypdf, following rules measured on PyMuPDF's output; what
+still differs is below. On the benchmark corpus (10 public redline PDFs), 57 of 0.14.2's 55,669
+`vector` records (0.10%) differ in text or presence: 26 words ending in a soft hyphen, 30 records on
+formula pages whose fonts map glyphs to the wrong characters, and one other. The rest are identical
+or differ only in rounding (boxes by under 0.0001 of the page, `coverage` by 0.001) and in
+`stroke_color` (below), except 34 boxes moved on those formula pages. On the README's 472 printed
+scanned pages the default finds 2 struck words fewer (88.9% either way), and the README's recovery
+and Azure DI figures are re-measured with this release.
+- Text: a soft hyphen (U+00AD) ending a word reads `-`. A glyph a font's character map sends to
+  U+FFFD reads U+FFFD, and DEL and C1 control characters are kept, where 0.14.2 read the
+  encoding's letter. U+200D (zero width joiner) is kept, where 0.14.2 dropped it. Latin ligatures
+  (U+FB00 to U+FB06), Hebrew and Arabic presentation forms and a few Arabic letters (U+0675 to
+  U+0678, U+06C0, U+06C2, U+06D3) are decomposed. A glyph 0.14.2 read as U+FFFF reads as U+001F
+  and is not listed in `garbled_words`. On formula pages whose fonts map glyphs to the wrong
+  characters, words split differently and their boxes can move.
+- `stroke_color` is read at 8 bits a channel: within 1/255 of 0.14.2's for most strikes and within
+  0.02 for most others; one color in the corpus differs by up to 0.033.
+- Rendering: the gray render can be one level off 0.14.2's on colored pixels, edges are
+  anti-aliased differently, and an image drawn scaled is resampled with other filters. An image
+  drawn at its own resolution (one image pixel to one output pixel) is copied pixel for pixel, as
+  in 0.14.2.
+- Damaged files: a cut-short file is read, with the repaired warning, where 0.14.2 could refuse
+  it. Objects that are not where the file's index says are found at open and the file is read
+  repaired, with that warning, where 0.14.2 repaired it while reading the pages and raised
+  `InvalidPdfError` if the page count changed. A page tree whose `/Count` is too low is read in
+  full, with no warning, where 0.14.2 read the pages the counts led to and warned. The whole page
+  tree is checked at open, so a broken branch raises `InvalidPdfError` whichever pages are asked
+  for, and a `/Count` larger than the file's objects gives the warning for a short tree rather
+  than an error. On a repaired file, a `/Count` far above the pages it holds can lose its warning;
+  the repaired warning stands.
+- The CLI no longer reads HTML, EPUB, XPS or GIF files, which 0.14.2 read through MuPDF without
+  documenting it: it refuses them, pointing a GIF to `detect_image_file`.
 
 ## [0.14.2] - 2026-11-07
 
