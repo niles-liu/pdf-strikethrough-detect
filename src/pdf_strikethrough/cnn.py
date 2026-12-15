@@ -208,7 +208,7 @@ def word_crop_px(gray, bbox_frac, pad_x=PAD_X, pad_y=PAD_Y):
     if max(abs(wx0), abs(wy0), abs(wx1), abs(wy1)) > 1.5:
         raise ValueError(
             f"bbox_frac must be normalized page fractions in [0,1], got {bbox_frac!r} "
-            "(these look like pixel coordinates — divide by the image width/height)")
+            "(these look like pixel coordinates: divide by the image width/height)")
     x0, x1 = max(0, int(wx0 * W) - pad_x), min(W, int(wx1 * W) + pad_x)
     y0, y1 = max(0, int(wy0 * H) - pad_y), min(H, int(wy1 * H) + pad_y)
     if x1 - x0 < 10 or y1 - y0 < 10:

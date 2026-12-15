@@ -1,5 +1,5 @@
 """The package's own document and page types: what :func:`pdf_strikethrough.open_pdf` returns and
-what the page functions take, whichever library reads the file. They wrap the backend's
+what the page functions take. They wrap the backend's
 (``_backend.Doc`` and ``_backend.Page``), so their public surface is only what is documented here.
 """
 
@@ -42,9 +42,9 @@ class Document:
     in order when iterated, and ``close()`` / ``is_closed``. Used in a ``with`` statement it is
     closed at the end.
 
-    ``detect_pdf``, ``strikethroughs_in_pdf``, ``render_overlay``, ``save_overlays``,
-    ``dump_crops`` and ``native_doc_strikes`` take it as well as a path or bytes, and leave it
-    open."""
+    ``detect_pdf``, ``strikethroughs_in_pdf``, ``render_overlay``, ``save_overlays`` and
+    ``dump_crops`` take it as well as a path or bytes, and leave it open; ``native_doc_strikes``
+    takes only a Document."""
 
     __slots__ = ("_doc",)
 
@@ -65,7 +65,7 @@ class Document:
             raise TypeError(f"page numbers are integers, not {type(i).__name__}")
         n = self.page_count
         if not -n <= i < n:
-            raise IndexError(f"page {i} not in a document of {n} pages")
+            raise IndexError(f"page {i} not in a document of {n} page{'s' if n != 1 else ''}")
         return Page(self._doc.load_page(i % n), self)
 
     def __iter__(self):

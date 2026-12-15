@@ -19,7 +19,7 @@ pytest tests/ -q
 ```
 
 The suite is self-contained: it synthesizes its own PDFs and images, so no fixtures to download.
-It runs in well under a minute on CPU.
+It runs in a few minutes on CPU.
 
 ## Linting
 

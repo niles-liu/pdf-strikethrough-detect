@@ -2,6 +2,8 @@
 TypeError a PyMuPDF object gets, the names and the method that were removed, and 'both' as vector
 plus annotations. The PDFs are written by hand, so no PDF library builds them."""
 import io
+import pathlib
+import re
 
 import pytest
 
@@ -226,14 +228,13 @@ def test_an_unknown_name_is_a_plain_attribute_error():
 
 
 def test_the_extras_are_gone():
-    from importlib.metadata import PackageNotFoundError, metadata
-    try:
-        extras = metadata("pdf-strikethrough-detect").get_all("Provides-Extra") or []
-    except PackageNotFoundError:
-        pytest.skip("the package is not installed with metadata")
-    if "markdown" in extras:
-        pytest.skip("installed metadata predates 0.15.0 (reinstall to refresh it)")
-    assert "torch" not in extras
+    pyproject = pathlib.Path(__file__).resolve().parents[1] / "pyproject.toml"
+    if not pyproject.exists():
+        pytest.skip("pyproject.toml is not beside the tests")
+    text = pyproject.read_text(encoding="utf-8")
+    section = text.split("[project.optional-dependencies]", 1)[1].split("\n[", 1)[0]
+    extras = re.findall(r"(?m)^([A-Za-z0-9_-]+)\s*=", section)
+    assert extras and "markdown" not in extras and "torch" not in extras
 
 
 @pytest.mark.parametrize("call", [

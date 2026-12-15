@@ -147,7 +147,7 @@ def test_a_valid_pdf_reads_every_page_with_no_warning(recwarn):
     assert _texts(VALID) == ["page0", "page1", "page2"]
 
 
-# ----------------------------------------------------------------------------------- R1: opening
+# --------------------------------------------------------------------------------------- opening
 
 @pytest.mark.parametrize("data", [b"", b"not a pdf", b"%PDF-1.7\n", VALID[:5]],
                          ids=["empty", "not a pdf", "a header only", "cut before the catalog"])
@@ -280,7 +280,7 @@ def test_the_cli_refuses_what_is_not_a_pdf_without_a_traceback(tmp_path, capsys)
     assert "cannot be opened" in err and "Traceback" not in err
 
 
-# ------------------------------------------------------------------------------------ R2: repair
+# ---------------------------------------------------------------------------------------- repair
 
 XREF_GARBAGE = _cut(VALID, 0) + b"xref\n0 26\n" + b"".join(
     b"%010d 00000 n \n" % (7 + 13 * i) for i in range(26)) + VALID[VALID.rindex(b"trailer"):]
@@ -378,7 +378,7 @@ def test_both_libraries_read_the_repaired_copy():
             == [r["text"] for r in st.strikethroughs_in_pdf(good, method="annot")] == ["page0"])
 
 
-# ------------------------------------------------------------------------------ R4: the page tree
+# ---------------------------------------------------------------------------------- the page tree
 
 @pytest.mark.parametrize("data", UNWALKABLE.values(), ids=UNWALKABLE.keys())
 def test_a_page_tree_that_cannot_be_walked_is_an_invalid_pdf(data, tmp_path):
@@ -412,7 +412,7 @@ def test_cli_reports_a_broken_page_tree_without_a_traceback(tmp_path, capsys):
 
 def test_a_tree_listing_more_kids_than_the_walk_reads_is_broken(monkeypatch):
     monkeypatch.setattr(_document, "MAX_KIDS", 2)
-    with pytest.raises(st.InvalidPdfError, match="lists more than 2 pages"):
+    with pytest.raises(st.InvalidPdfError, match="lists more than 2 entries"):
         st.detect_pdf(VALID)
 
 
@@ -456,7 +456,7 @@ INDIRECT_COUNT = _pdf({1: CATALOG, 2: "<< /Type /Pages /Kids [3 0 R 4 0 R] /Coun
 
 @pytest.mark.parametrize("data, claimed, found", [
     (_claims(3), 3, 1),
-    (_claims(9), 9, 1),                   # a /Count past the file's objects: MuPDF refused it
+    (_claims(9), 9, 1),                   # a /Count past the file's objects: 0.14.2 refused it
     (_claims(9, padding=9), 9, 1),
     (NESTED, 4, 2),                       # an inner /Count lies too
     (INDIRECT_COUNT, 5, 2),
@@ -533,7 +533,7 @@ MISSING_KID = {
 
 @pytest.mark.parametrize("data", MISSING_KID.values(), ids=MISSING_KID.keys())
 def test_a_kid_that_is_no_page_reads_as_a_blank_letter_page(data):
-    note = "page 1 of the PDF's page tree names no object in the file and is read as a blank page"
+    note = "page 1 of the PDF's page tree is not a page object and is read as a blank page"
     with pytest.warns(UserWarning, match=note):
         res = st.detect_pdf(data)
     assert res["page_count"] == 3 and res["warnings"] == [note]
@@ -545,8 +545,8 @@ def test_the_kids_that_name_no_object_are_listed():
     kids = " ".join(["3 0 R", *(f"{40 + i} 0 R" for i in range(12)), "4 0 R"])
     data = _pdf({1: CATALOG, 2: f"<< /Type /Pages /Kids [{kids}] /Count 14 >>", 3: _leaf(2, 0),
                  4: _leaf(2, 1), 60: "null", **_text_pages(2)})
-    note = ("pages 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 (+2 more) of the PDF's page tree name no object "
-            "in the file and are read as blank pages")
+    note = ("pages 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 (+2 more) of the PDF's page tree are not page "
+            "objects and are read as blank pages")
     with pytest.warns(UserWarning, match=re.escape(note)):
         assert st.detect_pdf(data)["warnings"] == [note]
 
@@ -620,7 +620,7 @@ def test_a_tree_claiming_pages_it_does_not_hold_and_holding_none():
     assert res["page_count"] == 0 and res["words"] == []
 
 
-# ------------------------------------------------------------------------------ R5: the fix copy
+# ---------------------------------------------------------------------------------- the fix copy
 
 def test_a_valid_tree_is_read_as_it_is(monkeypatch):
     kids = " ".join(f"{100 + i} 0 R" for i in range(300))

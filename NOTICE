@@ -1,8 +1,10 @@
 pdf-strikethrough-detect
 Copyright (c) 2026 Niles Liu
 
-The package (src/pdf_strikethrough/) is licensed under the MIT License; see LICENSE. Its required
-and optional dependencies are permissively licensed, and none is under the GNU GPL or AGPL.
+The code in this repository, the package (src/pdf_strikethrough/) included, is licensed under
+the MIT License; see LICENSE. The package's direct dependencies, required and optional, are
+permissively licensed, and none is under the GNU GPL or AGPL; the packages they install and the
+libraries bundled in their wheels carry their own licenses.
 
 benchmarks/frontier/ holds a pre-registered benchmark against frontier models. It is separate
 tooling, not part of the package, and its files are frozen by its preregistration. Its own code is

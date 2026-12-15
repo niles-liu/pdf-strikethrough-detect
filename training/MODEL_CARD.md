@@ -24,7 +24,7 @@ over an ascender-less word is pixel-identical to an ordinary glyph chain; geomet
 separate them, so a learned model casts the deciding vote. On born-digital PDFs the package reads
 vector strokes and annotations directly and never invokes this model.
 
-- **Input:** one standardized grey word crop, `32`×`160` (ink-positive,
+- **Input:** one standardized gray word crop, `32`×`160` (ink-positive,
   height-normalized). Produced by `pdf_strikethrough.cnn.std_crop`; the exact geometry is recorded
   in `strike_verdict_cnn.meta.json` and enforced at load time (`cnn._check_geometry`) so training
   and inference crops cannot differ in geometry.
@@ -56,8 +56,8 @@ struck words, each `sha256`-pinned). Reproduce with `benchmarks/scanned_recovery
 
 | Metric | Value | Source |
 |---|---|---|
-| Scanned-path strike recovery (RapidOCR) | **97.3%** | `scanned_recovery.py`, 3 docs / 24 pages / 2,170 known strikes |
-| Scanned-path strike recovery (Azure DI) | **97.9%** with `confidence_free()`; 95.2% with the default DI calibration | same harness, Azure Document Intelligence words |
+| Scanned-path strike recovery (RapidOCR) | **97.3%** | `scanned_recovery.py`, 3 docs / 24 pages / 2,165 known strikes |
+| Scanned-path strike recovery (Azure DI) | **98.1%** with `confidence_free()`; 95.6% with the default DI calibration | same harness, Azure Document Intelligence words |
 | Native vector detections independently confirmed by the flag signal | 99.8% | `confirmation_rate.py` at v0.14.2 (context; native path, not this model; 0.15.0 no longer reads the flag) |
 
 The two scanned-path figures measure the whole pipeline (stroke geometry, OCR words and this model
