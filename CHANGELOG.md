@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Where a deletion runs into a word with no space, the vector detector found the struck words
+  around it but not the few characters struck in that word: a re-cased capital (`~~the T~~the`),
+  a comma before struck words (`information~~, and more~~`), a deleted word glued to its
+  replacement (`~~regarding a~~oversight`). The guard against a stroke end that clips a
+  neighboring word dropped them. Where the PDF gives each character's box, such a run is now kept
+  when the strike covers at least 90% of each of its characters and at most 10% of the next
+  character in the word, since a stroke end that clips a neighbor stops inside a character; where
+  the boxes are an even split of the word, and for `/StrikeOut` annotations, the guard is
+  unchanged. On the benchmark corpus (10 public redline PDFs) this adds 292 `vector` records of
+  one to four characters and changes or removes none; 122 of them are words 0.14.2's
+  `method="both"` found only through MuPDF's strikeout flag. (#139)
+
 ## [0.15.0] - 2026-12-15
 
 Minor, not patch: it drops PyMuPDF (GNU AGPL v3.0 or a commercial license), with the public API
