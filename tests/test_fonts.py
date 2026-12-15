@@ -87,6 +87,19 @@ def test_an_unembedded_cjk_font_is_drawn_as_pdfium_draws_it(font, text, encoding
         pytest.skip(f"PDFium draws nothing for {font} on this system, without the package too")
 
 
+def test_the_render_has_pdfium_draw_the_text_itself(monkeypatch):
+    """On macOS, PDFium hands most text to the system's text drawing (CoreGraphics) unless the
+    render asks it not to. The package's render asks, so PDFium draws the glyphs itself, as on
+    every other system."""
+    flags, real = [], R.FPDF_RenderPageBitmapWithMatrix
+    monkeypatch.setattr(R, "FPDF_RenderPageBitmapWithMatrix",
+                        lambda *args: flags.append(args[-1]) or real(*args))
+    doc = Doc()
+    doc.new_page(300, 100).insert_text((10, 50), "Terms of Sale", fontsize=20)
+    assert (doc[0].get_pixmap(dpi=72).array < 128).any()
+    assert flags and all(f & R.FPDF_NO_NATIVETEXT for f in flags)
+
+
 def test_the_system_opens_a_font_by_name_only_for_a_cjk_lookup(monkeypatch):
     """When the system finds no font for a lookup, PDFium opens one of the system's by name: a font
     matching the PDF's name, or one with the lookup's character set. The list answers that only
