@@ -38,7 +38,8 @@ document opens is left out (:mod:`._optional_content`), as MuPDF leaves it out.
 Rendering (:func:`render`) draws that same copy on white at MuPDF's pixmap size
 (:func:`pixmap_size`), rotation applied; gray is converted from the RGB render as MuPDF converts
 it (:func:`_gray`). A scanned page's image drawn one image pixel to one output pixel renders as
-MuPDF renders it; elsewhere the pixels differ where the libraries draw differently: edges
+MuPDF renders it, also when its edges lie a hair outside whole pixels (:func:`_snaps`); elsewhere
+the pixels differ where the libraries draw differently: edges
 (anti-aliasing), images scaled up or down (resampling), the glyphs of fonts a file does not embed
 (each library substitutes its own), and colors by a level here and there (MuPDF converts them
 through color profiles).
@@ -170,6 +171,19 @@ def to_frame(fr, x0, y0, x1, y1):
     return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
 
 
+def _from_frame(fr, x0, y0, x1, y1):
+    """The inverse of :func:`to_frame`: a box in the page's displayed frame as a box in unrotated
+    space."""
+    w, h, turns = fr
+    if turns == 1:
+        return y0, h - x1, y1, h - x0
+    if turns == 2:
+        return w - x1, h - y1, w - x0, h - y0
+    if turns == 3:
+        return w - y1, x0, w - y0, x1
+    return x0, y0, x1, y1
+
+
 def _side(n, zoom):
     """One side of a render in pixels: `n` points at `zoom` pixels per point, in single precision,
     rounded up once 0.001 is taken off (MuPDF's pixmap sizes, measured)."""
@@ -183,12 +197,65 @@ def pixmap_size(fr, zoom):
     return _side(w, zoom), _side(h, zoom)
 
 
+# An image drawn without rotation or skew at one image pixel to one output pixel, whose edges lie
+# outside whole pixels by at most this many pixels, is drawn on those pixels. Measured: MuPDF
+# copies pixel for pixel a scan drawn a single-precision step larger than its page (as a writer
+# working in single precision leaves one), at every rotation and mirrored, where PDFium resamples
+# an image once an edge lies outside its pixel at all (3 to 4% of such a scan's pixels then move,
+# by up to 208 levels). For an image placed off its pixels by hand, MuPDF's choice follows its own
+# single-precision arithmetic (it copies some within 0.001 px and resamples others); this rule
+# takes every edge alike, 0.001 px being more than a single-precision step of a page's size at
+# the resolutions rendered here.
+_SNAP = 0.001
+# where a moved edge is put: this far inside its pixel, clear of PDFium's single-precision
+# rounding (PDFium copies an image whose edges lie inside its pixels; measured to 0.4 px)
+_INSET = 0.01
+
+
+def _snaps(page, fr, zoom):
+    """The images drawn on `page` (a ``pypdfium2.PdfPage``; not those inside a form XObject) that
+    :data:`_SNAP` moves at `zoom` pixels per point: ``(object, its matrix, the matrix to draw it
+    with)`` each, the new matrix placing its edges :data:`_INSET` inside the whole pixels."""
+    L, _B, _R, T = page_box(page)
+    raw = page.raw
+    out = []
+    for i in range(R.FPDFPage_CountObjects(raw)):
+        obj = R.FPDFPage_GetObject(raw, i)
+        if R.FPDFPageObj_GetType(obj) != R.FPDF_PAGEOBJ_IMAGE:
+            continue
+        m = R.FS_MATRIX()
+        if not R.FPDFPageObj_GetMatrix(obj, m) or m.b != 0 or m.c != 0 or m.a == 0 or m.d == 0:
+            continue
+        w, h = ctypes.c_uint(), ctypes.c_uint()
+        if not R.FPDFImageObj_GetImagePixelSize(obj, w, h):
+            continue
+        x0, x1 = sorted((m.e - L, m.e + m.a - L))
+        y0, y1 = sorted((T - m.f, T - m.f - m.d))
+        box = [v * zoom for v in to_frame(fr, x0, y0, x1, y1)]
+        whole = [round(v) for v in box]
+        size = (w.value, h.value) if fr[2] % 2 == 0 else (h.value, w.value)
+        if (whole[2] - whole[0], whole[3] - whole[1]) != size:
+            continue
+        past = max(whole[0] - box[0], whole[1] - box[1], box[2] - whole[2], box[3] - whole[3])
+        if not 0 < past <= _SNAP:
+            continue
+        x0, y0, x1, y1 = _from_frame(fr, *((v + d) / zoom for v, d in
+                                           zip(whole, (_INSET, _INSET, -_INSET, -_INSET))))
+        left, right, bottom, top = x0 + L, x1 + L, T - y1, T - y0
+        out.append((obj, m, R.FS_MATRIX(
+            right - left if m.a > 0 else left - right, 0, 0,
+            top - bottom if m.d > 0 else bottom - top,
+            left if m.a > 0 else right, bottom if m.d > 0 else top)))
+    return out
+
+
 def render(page, fr, dpi, gray):
     """`page` (a ``pypdfium2.PdfPage``, as MuPDF paints it: annotations drawn in, hidden optional
     content left out) rendered at `dpi` on white, rotation applied, at MuPDF's size
     (:func:`pixmap_size`): a uint8 numpy array, (H, W) gray or (H, W, 3) RGB. Gray is converted
-    from the RGB render as MuPDF converts it (:func:`_gray`). Raises MemoryError when PDFium cannot
-    make a bitmap that size."""
+    from the RGB render as MuPDF converts it (:func:`_gray`). An image that :func:`_snaps` moves
+    is drawn moved and put back after the draw. Raises MemoryError when PDFium cannot make a
+    bitmap that size."""
     import numpy as np
     w, h = pixmap_size(fr, dpi / 72)
     if w <= 0 or h <= 0:
@@ -200,11 +267,19 @@ def render(page, fr, dpi, gray):
     try:
         R.FPDFBitmap_FillRect(bitmap, 0, 0, w, h, 0xFFFFFFFF)
         z = dpi / 72          # PDFium's matrix starts from the page's displayed frame, in points
-        # PDFium draws the text itself on every system: on macOS it would otherwise hand most of
-        # it to the system's text drawing (CoreGraphics), whose pixels differ from its own. A
-        # luminosity soft mask is drawn without the flag, so on macOS text in one still goes there
-        R.FPDF_RenderPageBitmapWithMatrix(bitmap, page.raw, R.FS_MATRIX(z, 0, 0, z, 0, 0),
-                                          R.FS_RECTF(0, 0, w, h), R.FPDF_NO_NATIVETEXT)
+        moves = _snaps(page, fr, z)
+        for obj, _old, new in moves:
+            R.FPDFPageObj_SetMatrix(obj, new)
+        try:
+            # PDFium draws the text itself on every system: on macOS it would otherwise hand most
+            # of it to the system's text drawing (CoreGraphics), whose pixels differ from its
+            # own. A luminosity soft mask is drawn without the flag, so on macOS text in one
+            # still goes there
+            R.FPDF_RenderPageBitmapWithMatrix(bitmap, page.raw, R.FS_MATRIX(z, 0, 0, z, 0, 0),
+                                              R.FS_RECTF(0, 0, w, h), R.FPDF_NO_NATIVETEXT)
+        finally:
+            for obj, old, _new in moves:
+                R.FPDFPageObj_SetMatrix(obj, old)
         stride = R.FPDFBitmap_GetStride(bitmap)
         buf = ctypes.cast(R.FPDFBitmap_GetBuffer(bitmap),
                           ctypes.POINTER(ctypes.c_ubyte * (stride * h))).contents
