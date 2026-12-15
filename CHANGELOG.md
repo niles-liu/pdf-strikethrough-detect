@@ -17,7 +17,7 @@ All notable changes to this project are documented here. The format follows
   the boxes are an even split of the word, and for `/StrikeOut` annotations, the guard is
   unchanged. On the benchmark corpus (10 public redline PDFs) this adds 292 `vector` records of
   one to four characters and changes or removes none; 122 of them are words 0.14.2's
-  `method="both"` found only through MuPDF's strikeout flag.
+  `method="both"` found only through MuPDF's strikeout flag. (#139)
 
 ## [0.15.0] - 2026-12-15
 

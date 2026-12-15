@@ -122,6 +122,12 @@ def test_an_edge_run_is_kept_only_where_the_stroke_stops_at_a_character_boundary
     # a leading combining mark has no width: on its own it is no run
     assert native._struck_span("\u0301lazy", [True] + [False] * 4, 0.02, exact=True,
                                enters=left, shares=[None, 0, 0, 0, 0]) is None
+    # entered from the right, the next character is the one before the run; a zero-width
+    # character inside the run (a ligature's tail) is skipped
+    assert native._struck_span("and,", [False, False, False, True], 0.15, exact=True,
+                               enters=(False, True), shares=[0, 0, 0.2, 1.0]) is None
+    assert native._struck_span("fixy", [True, True, False, False], 0.2, exact=True,
+                               enters=left, shares=[1.0, None, 0, 0]) == (0, 2, False)
 
 
 @pytest.mark.parametrize("text, font, into", [("keep gone \u0301lazy", "helv+marks", 0.2),
