@@ -253,7 +253,8 @@ def test_a_cjk_character_inside_a_word_becomes_a_space():
 
 
 def _han_page():
-    """A 200-dpi RGB render of a Chinese and a Japanese line, set in the CJK fonts PyMuPDF named."""
+    """A 200-dpi RGB render of a Chinese and a Japanese line in CJK fonts the PDF does not embed,
+    which PDFium draws with the system's CJK fonts (CI installs two)."""
     doc = Doc()
     page = doc.new_page(width=420, height=150)
     page.insert_text((30, 60), "合同双方应当按照约定全面履行义务。", fontsize=16, fontname="china-s")
@@ -268,6 +269,10 @@ def test_real_rapidocr_reads_a_cjk_page_unchanged():
 
     from pdf_strikethrough.ocr import _CJK
     engine, image = RapidOCR(params={"Global.use_cls": False}), _han_page()
+    dark = image.min(axis=2) < 128
+    half = dark.shape[0] * 80 // 150        # the lines sit on 60 and 100 pt of the 150 pt page
+    assert dark[:half].any() and dark[half:].any(), (
+        "PDFium drew a line blank: it found no CJK font for it on this system")
     kept = rapidocr_backend(engine=engine)(image)
     read = rapidocr_backend(engine=engine, drop_lone_cjk=False)(image)
     assert _texts(kept) == _texts(read)
