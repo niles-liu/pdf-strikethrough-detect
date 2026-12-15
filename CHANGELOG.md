@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-15
+
+Minor, not patch: it drops PyMuPDF (GNU AGPL v3.0 or a commercial license), with the public API
+and the `markdown` extra built on it, and the `torch` extra; it adds `Document` and `Page`. PDFs
+are read and rendered with PDFium and pypdf. No direct dependency, required or optional, is under
+the GNU GPL or AGPL; the libraries bundled in their wheels carry their own licenses. Results keep
+`schema_version` 1; how output differs is under **Known differences from 0.14.2**.
+
 The API breaks. To move from 0.14:
 - Pass a path, bytes or a binary file instead of a PyMuPDF document: `st.detect_pdf(doc.tobytes())`.
   For the page functions, open the PDF with `st.open_pdf()` and pass its pages:
@@ -78,7 +86,7 @@ README's recovery and Azure DI figures are re-measured with this release.
   U+FFFD reads U+FFFD, and DEL and C1 control characters are kept, where 0.14.2 read the
   encoding's letter. U+200D (zero width joiner) is kept, where 0.14.2 dropped it. Latin ligatures
   (U+FB00 to U+FB06), Hebrew and Arabic presentation forms and a few Arabic letters (U+0675 to
-  U+0678, U+06C0, U+06C2, U+06D3) are decomposed. A glyph 0.14.2 read as U+FFFF reads as U+001F
+  U+0678, U+06C0, U+06C2, U+06D3) are decomposed. A glyph 0.14.2 read as U+FFFF reads U+001F
   and is not listed in `garbled_words`. On formula pages whose fonts map glyphs to the wrong
   characters, words split differently and their boxes can move.
 - `stroke_color` is read at 8 bits a channel: within 1/255 of 0.14.2's for most strikes and within
