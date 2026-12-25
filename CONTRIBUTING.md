@@ -58,7 +58,9 @@ only, please); it also says what to send when the file can't be shared. For scan
 - Add a regression test for any bug fix or new behavior (the suite is where the project's
   correctness guarantees live).
 - Run `pytest` and `ruff check .` before opening the PR. CI runs ruff once, and pytest on Linux
-  (Python 3.10 to 3.14) and on Windows and macOS (3.10 and 3.13).
+  (Python 3.10 to 3.14), on Windows (3.10 and 3.13) and, for pull requests, on macOS (3.13). If the
+  macOS job is cancelled after 15 minutes with no steps run, GitHub had no free runner and your
+  change is not the cause. Re-running a job needs write access, so ask for a re-run in the PR.
 - Update `CHANGELOG.md` under the `## [Unreleased]` heading.
 - **Before blaming a red check on your diff, look at which step failed.** A job that dies in
   `Set up job` at `Getting action download info` (`Service Unavailable`, `Bad Gateway` or
